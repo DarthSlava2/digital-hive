@@ -14,6 +14,7 @@
 | POST | `/api/readings` | пакет показаний: `{"readings":[ReadingIn,...]}` → `{"accepted":N}` |
 | GET | `/api/hives/{id}/readings?from=&to=&bucket=raw\|hour\|day` | ряд показаний; для hour/day — средние, вес — последний в интервале |
 | GET | `/api/hives/{id}/latest` | последнее показание или 404 |
+| GET | `/api/hives/{id}/summary` | индекс счастья 0–5, оценки компонентов (0–1), статус и последнее показание; 404 если показаний нет |
 
 ### ReadingIn
 ```json
@@ -24,7 +25,7 @@
 ## Запланировано
 | Метод | Путь | Этап |
 |---|---|---|
-| GET | `/api/hives/{id}/summary` → `{"hive_id","index":0..5,"components":{metric: score0..1},"latest":Reading,"status":"ok\|warn\|critical"}` | 2.1 |
+| — | `/api/hives/{id}/summary` | реализовано, см. этап 2.1 |
 | GET | `/api/alerts?hive_id=&resolved=` / POST `/api/alerts/{id}/resolve` | 2.2 |
 | GET/POST | `/api/journal`, `/api/tasks` | 3.5–3.6 |
 | GET | `/api/pesticides`, `/api/apiaries/{id}/risks` | 4 |

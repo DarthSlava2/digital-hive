@@ -15,7 +15,7 @@
 - [ ] 1.2 Сид-данные: история за 60 дней
 
 ## Этап 2. Аналитика и тревоги
-- [ ] 2.1 Индекс счастья 0–5 (`app/analytics/happiness.py`) + `GET /api/hives/{id}/summary` — задача калибровки
+- [x] 2.1 Индекс счастья 0–5 (`app/analytics/happiness.py`) + `GET /api/hives/{id}/summary` — `t3/hive-happiness-summary`
 - [ ] 2.2 Движок правил тревог (пороги + тренды), `GET /api/alerts`
 - [ ] 2.3 Анализ звука (FFT, признаки роения)
 - [ ] 2.4 LLM-советы к тревогам (OpenAI-совместимый API, JSON-ответ)

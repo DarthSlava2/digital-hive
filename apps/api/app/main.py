@@ -1,5 +1,5 @@
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Query
@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from sqlmodel import Session, select
 
 from .db import get_session, init_db
+from .analytics.happiness import happiness_index
 from .models import Apiary, ApiaryCreate, Hive, HiveCreate, Reading, ReadingIn
 
 
@@ -138,3 +139,15 @@ def hive_latest(hive_id: int, s: Session = SessionDep):
     if not r:
         raise HTTPException(404, "no readings")
     return r.model_dump(exclude={"id"}) | {"ts": _utc(r.ts)}
+
+
+@app.get("/api/hives/{hive_id}/summary")
+def hive_summary(hive_id: int, s: Session = SessionDep):
+    hive = get_hive(hive_id, s)
+    rows = s.exec(select(Reading).where(Reading.hive_id == hive_id).order_by(Reading.ts)).all()
+    if not rows:
+        raise HTTPException(404, "no readings")
+    latest = rows[-1]
+    history = [r for r in rows if _utc(r.ts) >= _utc(latest.ts) - timedelta(hours=48)]
+    result = happiness_index(latest, history)
+    return {"hive_id": hive.id, **result, "latest": latest.model_dump(exclude={"id"}) | {"ts": _utc(latest.ts)}}
