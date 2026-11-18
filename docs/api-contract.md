@@ -2,7 +2,7 @@
 
 База: `http://127.0.0.1:8000`. Все ответы JSON, время — ISO 8601 UTC. Интерактивно: `/docs`.
 
-## Реализовано (этапы 0–2.1)
+## Реализовано (этапы 0–2.2)
 | Метод | Путь | Описание |
 |---|---|---|
 | GET | `/api/health` | `{"status":"ok"}` |
@@ -15,6 +15,8 @@
 | GET | `/api/hives/{id}/readings?from=&to=&bucket=raw\|hour\|day` | ряд показаний; для hour/day — средние, вес — последний в интервале |
 | GET | `/api/hives/{id}/latest` | последнее показание или 404 |
 | GET | `/api/hives/{id}/summary` | индекс 0–5, компоненты, статус и последнее показание; анализирует историю за 24 часа; 404 если улей или показания не найдены |
+| GET | `/api/alerts?hive_id=&resolved=` | тревоги, новые сверху; фильтры по улью и статусу решения |
+| POST | `/api/alerts/{id}/resolve` | отметить тревогу решённой; 404 если тревога не найдена |
 
 ### ReadingIn
 ```json
@@ -25,7 +27,6 @@
 ## Запланировано
 | Метод | Путь | Этап |
 |---|---|---|
-| GET | `/api/alerts?hive_id=&resolved=` / POST `/api/alerts/{id}/resolve` | 2.2 |
 | GET/POST | `/api/journal`, `/api/tasks` | 3.5–3.6 |
 | GET | `/api/pesticides`, `/api/apiaries/{id}/risks` | 4 |
 | POST | `/api/voice` (multipart audio) → JournalEntry | 5 |

@@ -7,9 +7,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
+from .analytics.alerts import evaluate as evaluate_alerts
 from .analytics.happiness import happiness_index
 from .db import get_session, init_db
-from .models import Apiary, ApiaryCreate, Hive, HiveCreate, Reading, ReadingIn
+from .models import Alert, Apiary, ApiaryCreate, Hive, HiveCreate, Reading, ReadingIn
 
 
 @asynccontextmanager
@@ -82,12 +83,69 @@ def ingest_readings(batch: ReadingBatch, s: Session = SessionDep):
     unknown = hive_ids - known
     if unknown:
         raise HTTPException(422, f"unknown hive ids: {sorted(unknown)}")
+    saved_readings = []
     for r in batch.readings:
         data = r.model_dump()
         data["ts"] = _utc(r.ts)
-        s.add(Reading(**data))
+        reading = Reading(**data)
+        s.add(reading)
+        saved_readings.append(reading)
+    s.commit()
+
+    active_kinds: set[tuple[int, str]] = set()
+    for reading in sorted(saved_readings, key=lambda item: _utc(item.ts)):
+        ts = _utc(reading.ts)
+        history = s.exec(
+            select(Reading)
+            .where(
+                Reading.hive_id == reading.hive_id,
+                Reading.ts >= ts - timedelta(hours=1),
+                Reading.ts < ts,
+            )
+            .order_by(Reading.ts)
+        ).all()
+        for item in evaluate_alerts(reading, history):
+            key = (reading.hive_id, item["kind"])
+            if key in active_kinds:
+                continue
+            existing = s.exec(
+                select(Alert.id).where(
+                    Alert.hive_id == reading.hive_id,
+                    Alert.kind == item["kind"],
+                    Alert.resolved.is_(False),
+                )
+            ).first()
+            if existing is None:
+                s.add(Alert(hive_id=reading.hive_id, ts=ts, **item))
+                active_kinds.add(key)
     s.commit()
     return {"accepted": len(batch.readings)}
+
+
+@app.get("/api/alerts", response_model=list[Alert])
+def list_alerts(
+    hive_id: Optional[int] = None,
+    resolved: Optional[bool] = None,
+    s: Session = SessionDep,
+):
+    query = select(Alert)
+    if hive_id is not None:
+        query = query.where(Alert.hive_id == hive_id)
+    if resolved is not None:
+        query = query.where(Alert.resolved == resolved)
+    return s.exec(query.order_by(Alert.ts.desc(), Alert.id.desc())).all()
+
+
+@app.post("/api/alerts/{alert_id}/resolve", response_model=Alert)
+def resolve_alert(alert_id: int, s: Session = SessionDep):
+    alert = s.get(Alert, alert_id)
+    if alert is None:
+        raise HTTPException(404, "alert not found")
+    alert.resolved = True
+    s.add(alert)
+    s.commit()
+    s.refresh(alert)
+    return alert
 
 
 NUMERIC = ["temp_in", "temp_out", "humidity", "co2_ppm", "sound_db", "sound_freq_hz", "tilt_deg"]
