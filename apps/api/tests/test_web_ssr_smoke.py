@@ -1,8 +1,8 @@
 """HTTP smoke checks for production-rendered Next.js pages (no browser driver)."""
 
 import os
-import socket
 import shutil
+import socket
 import subprocess
 import time
 from pathlib import Path
@@ -13,7 +13,7 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[3]
-WEB = ROOT / "apps" / "web"
+WEB = Path(os.environ.get("DIGITAL_HIVE_WEB_DIR", ROOT / "apps" / "web"))
 NEXT = WEB / "node_modules" / "next" / "dist" / "bin" / "next"
 
 
@@ -64,9 +64,19 @@ def test_production_pages_respond_with_rendered_html():
                 assert "<html lang=\"ru\">" in body
                 assert "Цифровой улей" in body
     finally:
-        process.terminate()
-        try:
-            process.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            process.kill()
+        if os.name == "nt":
+            if process.poll() is None:
+                subprocess.run(
+                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                    capture_output=True,
+                    check=False,
+                    timeout=10,
+                )
             process.wait(timeout=5)
+        else:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
