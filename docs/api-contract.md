@@ -14,6 +14,7 @@
 | POST | `/api/readings` | пакет показаний: `{"readings":[ReadingIn,...]}` → `{"accepted":N}` |
 | GET | `/api/hives/{id}/readings?from=&to=&bucket=raw\|hour\|day` | ряд показаний; для hour/day — средние, вес — последний в интервале |
 | GET | `/api/hives/{id}/latest` | последнее показание или 404 |
+| GET | `/api/hives/{id}/summary` | индекс счастья 0..5, компоненты 0..1, последнее показание и статус: critical при аварийном пороге, иначе warn при компоненте <0.5, иначе ok; 404 если показаний нет |
 
 ### ReadingIn
 ```json
