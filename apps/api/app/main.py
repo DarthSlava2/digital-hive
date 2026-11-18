@@ -1,9 +1,12 @@
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from math import cos, isfinite, radians, sqrt
+import os
+import tempfile
+from pathlib import Path
 from typing import Literal, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlmodel import Session, select
@@ -11,9 +14,10 @@ from sqlmodel import Session, select
 from .analytics.alerts import evaluate
 from .analytics.happiness import happiness_index
 from .db import get_session, init_db
-from .llm import LLMConfigurationError, LLMProviderError, generate_advice
+from .llm import LLMConfigurationError, LLMProviderError, generate_advice, structure_voice_journal
 from .models import Alert, Apiary, ApiaryCreate, Hive, HiveCreate, JournalEntry, JournalEntryCreate, PesticideField, Reading, ReadingIn, Task, TaskCreate
 from .weather import WeatherProviderError, get_weather
+from .voice import STTConfigurationError, STTProviderError, transcribe_audio
 
 
 @asynccontextmanager
@@ -362,6 +366,61 @@ def create_journal_entry(data: JournalEntryCreate, s: Session = SessionDep):
     if not s.get(Hive, data.hive_id):
         raise HTTPException(404, "hive not found")
     entry = JournalEntry.model_validate(data, update={"ts": _utc(data.ts) if data.ts else datetime.now(timezone.utc)})
+    s.add(entry)
+    s.commit()
+    s.refresh(entry)
+    return entry
+
+
+VOICE_MAX_AUDIO_BYTES = 20 * 1024 * 1024
+VOICE_AUDIO_TYPES = {
+    "audio/mpeg": ".mp3", "audio/mp3": ".mp3", "audio/wav": ".wav",
+    "audio/x-wav": ".wav", "audio/mp4": ".m4a", "audio/x-m4a": ".m4a",
+    "audio/ogg": ".ogg", "audio/webm": ".webm", "audio/flac": ".flac",
+}
+
+
+@app.post("/api/voice", response_model=JournalEntry, status_code=201)
+def create_voice_journal_entry(
+    hive_id: int = Form(...), audio: UploadFile = File(...), s: Session = SessionDep,
+):
+    if not s.get(Hive, hive_id):
+        raise HTTPException(404, "hive not found")
+    suffix = VOICE_AUDIO_TYPES.get((audio.content_type or "").lower())
+    if not suffix or (audio.filename and os.path.splitext(audio.filename)[1].lower() != suffix):
+        raise HTTPException(415, "unsupported audio format")
+    temp_path = None
+    try:
+        content = audio.file.read(VOICE_MAX_AUDIO_BYTES + 1)
+        if len(content) > VOICE_MAX_AUDIO_BYTES:
+            raise HTTPException(413, "audio file is too large")
+        if not content:
+            raise HTTPException(415, "audio file is empty")
+        with tempfile.NamedTemporaryFile(prefix="digital-hive-voice-", suffix=suffix, delete=False) as tmp:
+            temp_path = tmp.name
+            tmp.write(content)
+        transcript = transcribe_audio(Path(temp_path))
+    except STTConfigurationError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except STTProviderError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    finally:
+        if temp_path:
+            try:
+                os.unlink(temp_path)
+            except FileNotFoundError:
+                pass
+        audio.file.close()
+    try:
+        structured = structure_voice_journal(transcript)
+    except LLMConfigurationError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except LLMProviderError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    entry = JournalEntry(
+        hive_id=hive_id, kind=structured.kind, text=structured.text,
+        data=structured.data, author="voice",
+    )
     s.add(entry)
     s.commit()
     s.refresh(entry)

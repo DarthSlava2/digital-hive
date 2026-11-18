@@ -4,3 +4,4 @@ sqlmodel==0.0.50
 numpy==2.3.3
 pytest
 httpx
+python-multipart
