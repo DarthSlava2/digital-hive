@@ -1,0 +1,100 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+
+type Apiary = { id: number; name: string; region: string };
+type Hive = { id: number; number: number };
+type Listing = { id: number; apiary_id: number; hive_id: number; title: string; description: string; price_rub: number; status: "draft" | "pending" | "approved" | "rejected" };
+
+const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/$/, "");
+const statusLabels: Record<Listing["status"], string> = { draft: "Черновик", pending: "На проверке", approved: "Одобрено", rejected: "Отклонено" };
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`${API_BASE}${path}`, { cache: "no-store", ...init });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json() as Promise<T>;
+}
+
+export default function RentalsPage() {
+  const [apiaries, setApiaries] = useState<Apiary[]>([]);
+  const [hives, setHives] = useState<Hive[]>([]);
+  const [apiaryId, setApiaryId] = useState("");
+  const [hiveId, setHiveId] = useState("");
+  const [listings, setListings] = useState<Listing[]>([]);
+  const [moderation, setModeration] = useState<Listing[]>([]);
+  const [moderatorToken, setModeratorToken] = useState("");
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [price, setPrice] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const loadPublic = useCallback(async () => {
+    try { setListings(await request<Listing[]>("/api/rentals/listings")); }
+    catch { setError("Не удалось загрузить объявления."); }
+    finally { setLoading(false); }
+  }, []);
+
+  useEffect(() => {
+    if (!API_BASE) { setError("Не задан адрес API."); setLoading(false); return; }
+    let cancelled = false;
+    request<Apiary[]>("/api/apiaries").then(async (items) => {
+      if (cancelled) return;
+      setApiaries(items);
+      if (items[0]) {
+        setApiaryId(String(items[0].id));
+        const nextHives = await request<Hive[]>(`/api/apiaries/${items[0].id}/hives`);
+        if (!cancelled) { setHives(nextHives); if (nextHives[0]) setHiveId(String(nextHives[0].id)); }
+      }
+      await loadPublic();
+    }).catch(() => { if (!cancelled) { setError("Не удалось загрузить пасеки."); setLoading(false); } });
+    return () => { cancelled = true; };
+  }, [loadPublic]);
+
+  async function selectApiary(id: string) {
+    setApiaryId(id); setHives([]); setHiveId("");
+    try { const items = await request<Hive[]>(`/api/apiaries/${id}/hives`); setHives(items); if (items[0]) setHiveId(String(items[0].id)); }
+    catch { setError("Не удалось загрузить ульи выбранной пасеки."); }
+  }
+
+  async function createDraft(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setSaving(true); setError(""); setNotice("");
+    try {
+      const created = await request<Listing>("/api/rentals/listings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ apiary_id: Number(apiaryId), hive_id: Number(hiveId), title: title.trim(), description: description.trim(), price_rub: Number(price) }) });
+      setTitle(""); setDescription(""); setPrice(""); setNotice(`Черновик № ${created.id} создан. Для отправки на модерацию используйте доверенный клиент API.`);
+    } catch { setError("Не удалось создать черновик. Проверьте пасеку, улей и цену."); }
+    finally { setSaving(false); }
+  }
+
+  async function loadModeration() {
+    setError("");
+    try { setModeration(await request<Listing[]>("/api/rentals/listings?status=pending", { headers: { "X-Moderator-Token": moderatorToken } })); }
+    catch { setError("Нет доступа к очереди модерации: проверьте токен и настройки API."); }
+  }
+
+  async function decide(listing: Listing, status: "approved" | "rejected") {
+    try {
+      await request<Listing>(`/api/rentals/listings/${listing.id}/moderate`, { method: "POST", headers: { "Content-Type": "application/json", "X-Moderator-Token": moderatorToken }, body: JSON.stringify({ status }) });
+      await loadModeration(); await loadPublic();
+    } catch { setError("Не удалось сохранить решение модератора."); }
+  }
+
+  return <div className="workspace rentals-workspace">
+    <header className="page-heading"><div><p className="eyebrow">ТВОЙ УЛЕЙ / ОБЪЯВЛЕНИЯ</p><h1>Аренда ульев</h1></div></header>
+    {error && <div className="notice notice-error" role="alert">{error}</div>}
+    {notice && <div className="notice" role="status">{notice}</div>}
+    <section className="rentals-compose" aria-labelledby="rental-form-title">
+      <div className="section-heading"><div><h2 id="rental-form-title">Новое объявление</h2><span>Будет создан черновик, публичная публикация требует одобрения</span></div></div>
+      {!apiaries.length ? <p className="analytics-message">Для объявления нужны зарегистрированная пасека и улей.</p> : <>
+        <div className="selectors rentals-selectors"><label>Пасека<select value={apiaryId} onChange={(event) => void selectApiary(event.target.value)}>{apiaries.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.region}</option>)}</select></label><label>Улей<select value={hiveId} onChange={(event) => setHiveId(event.target.value)} disabled={!hives.length}>{hives.map((item) => <option key={item.id} value={item.id}>Улей № {item.number}</option>)}{!hives.length && <option value="">Нет ульев</option>}</select></label></div>
+        <form className="rental-form" onSubmit={createDraft}><label>Заголовок<input required minLength={1} maxLength={160} value={title} onChange={(event) => setTitle(event.target.value)} /></label><label>Описание<textarea maxLength={4000} rows={3} value={description} onChange={(event) => setDescription(event.target.value)} /></label><label>Цена, ₽ за сезон<input required type="number" min="0" step="1" value={price} onChange={(event) => setPrice(event.target.value)} /></label><button className="primary-button" type="submit" disabled={saving || !hiveId || !title.trim() || price === ""}>{saving ? "Сохраняем…" : "Создать черновик"}</button></form>
+      </>}
+    </section>
+    <section className="rentals-public" aria-labelledby="public-listings-title"><div className="section-heading"><div><h2 id="public-listings-title">Доступные объявления</h2><span>{listings.length} опубликовано</span></div><button className="refresh-button" type="button" onClick={() => void loadPublic()}>Обновить</button></div>
+      {loading ? <p className="analytics-message">Загружаем объявления…</p> : listings.length === 0 ? <div className="empty-state"><h2>Объявлений пока нет</h2><p>Одобренные предложения появятся здесь после проверки модератором.</p></div> : <div className="rental-list">{listings.map((listing) => <article className="rental-item" key={listing.id}><div className="rental-item-heading"><div><span className="rental-location">Пасека № {listing.apiary_id} · улей № {listing.hive_id}</span><h3>{listing.title}</h3></div><strong>{new Intl.NumberFormat("ru-RU").format(listing.price_rub)} ₽<small> / сезон</small></strong></div><p>{listing.description || "Описание не указано."}</p><span className="rental-status">{statusLabels[listing.status]}</span></article>)}</div>}
+    </section>
+    <details className="moderation-section"><summary>Модерация объявлений</summary><p>Доступ требует токена RENTAL_MODERATOR_TOKEN, заданного в окружении API.</p><div className="moderation-controls"><label>Токен модератора<input type="password" autoComplete="off" value={moderatorToken} onChange={(event) => setModeratorToken(event.target.value)} /></label><button className="secondary-button" type="button" onClick={() => void loadModeration()} disabled={!moderatorToken}>Загрузить очередь</button></div>{moderation.map((listing) => <article className="rental-item" key={listing.id}><h3>{listing.title}</h3><p>{listing.description}</p><div className="moderation-controls"><button className="secondary-button" type="button" onClick={() => void decide(listing, "rejected")}>Отклонить</button><button className="primary-button" type="button" onClick={() => void decide(listing, "approved")}>Одобрить</button></div></article>)}</details>
+  </div>;
+}

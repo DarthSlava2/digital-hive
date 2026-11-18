@@ -6,16 +6,16 @@ import tempfile
 from pathlib import Path
 from typing import Literal, Optional
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
 from .analytics.alerts import evaluate
 from .analytics.happiness import happiness_index
 from .db import get_session, init_db
 from .llm import LLMConfigurationError, LLMProviderError, generate_advice, structure_voice_journal
-from .models import Alert, Apiary, ApiaryCreate, Hive, HiveCreate, JournalEntry, JournalEntryCreate, PesticideField, Reading, ReadingIn, Task, TaskCreate
+from .models import Alert, Apiary, ApiaryCreate, Hive, HiveCreate, JournalEntry, JournalEntryCreate, PesticideField, Reading, ReadingIn, RentalListing, Task, TaskCreate
 from .weather import WeatherProviderError, get_weather
 from .voice import STTConfigurationError, STTProviderError, transcribe_audio
 
@@ -34,6 +34,98 @@ SessionDep = Depends(get_session)
 
 def _utc(dt: datetime) -> datetime:
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+class RentalListingCreate(BaseModel):
+    apiary_id: int
+    hive_id: int
+    title: str = Field(min_length=1, max_length=160)
+    description: str = Field(default="", max_length=4000)
+    price_rub: int = Field(ge=0)
+
+
+class RentalModeration(BaseModel):
+    status: Literal["approved", "rejected"]
+
+
+def _listing_payload(listing: RentalListing) -> dict:
+    return listing.model_dump()
+
+
+def _moderator_required(x_moderator_token: str | None) -> None:
+    expected = os.getenv("RENTAL_MODERATOR_TOKEN", "").strip()
+    if not expected or x_moderator_token != expected:
+        raise HTTPException(403, "moderator access required")
+
+
+@app.get("/api/rentals/listings")
+def list_rental_listings(
+    status: Optional[str] = None, x_moderator_token: str | None = Header(None), s: Session = SessionDep,
+):
+    query = select(RentalListing).order_by(RentalListing.id.desc())
+    if status is not None:
+        _moderator_required(x_moderator_token)
+        if status not in {"draft", "pending", "approved", "rejected"}:
+            raise HTTPException(422, "invalid listing status")
+        query = query.where(RentalListing.status == status)
+    else:
+        query = query.where(RentalListing.status == "approved")
+    return [_listing_payload(item) for item in s.exec(query).all()]
+
+
+@app.post("/api/rentals/listings", status_code=201)
+def create_rental_listing(data: RentalListingCreate, s: Session = SessionDep):
+    title = data.title.strip()
+    if not title or len(title) > 160:
+        raise HTTPException(422, "title must contain 1 to 160 characters")
+    apiary = s.get(Apiary, data.apiary_id)
+    if not apiary:
+        raise HTTPException(404, "apiary not found")
+    hive = s.get(Hive, data.hive_id)
+    if not hive or hive.apiary_id != apiary.id:
+        raise HTTPException(422, "hive does not belong to apiary")
+    listing = RentalListing(
+        apiary_id=apiary.id, hive_id=hive.id, title=title,
+        description=data.description.strip(), price_rub=data.price_rub,
+    )
+    s.add(listing)
+    s.commit()
+    s.refresh(listing)
+    return _listing_payload(listing)
+
+
+@app.post("/api/rentals/listings/{listing_id}/submit")
+def submit_rental_listing(
+    listing_id: int, x_moderator_token: str | None = Header(None), s: Session = SessionDep,
+):
+    _moderator_required(x_moderator_token)
+    listing = s.get(RentalListing, listing_id)
+    if not listing:
+        raise HTTPException(404, "listing not found")
+    if listing.status != "draft":
+        raise HTTPException(409, "only draft listings can be submitted")
+    listing.status = "pending"
+    s.add(listing)
+    s.commit()
+    s.refresh(listing)
+    return _listing_payload(listing)
+
+
+@app.post("/api/rentals/listings/{listing_id}/moderate")
+def moderate_rental_listing(
+    listing_id: int, data: RentalModeration, x_moderator_token: str | None = Header(None), s: Session = SessionDep,
+):
+    _moderator_required(x_moderator_token)
+    listing = s.get(RentalListing, listing_id)
+    if not listing:
+        raise HTTPException(404, "listing not found")
+    if listing.status != "pending":
+        raise HTTPException(409, "only pending listings can be moderated")
+    listing.status = data.status
+    s.add(listing)
+    s.commit()
+    s.refresh(listing)
+    return _listing_payload(listing)
 
 
 PESTICIDE_RADIUS_M = 3000.0
