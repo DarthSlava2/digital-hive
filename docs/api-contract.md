@@ -2,13 +2,15 @@
 
 База: `http://127.0.0.1:8000`. Все ответы JSON, время — ISO 8601 UTC. Интерактивно: `/docs`.
 
-## Реализовано (этапы 0–4.1)
+## Реализовано (этапы 0–4.2)
 | Метод | Путь | Описание |
 |---|---|---|
 | GET | `/api/health` | `{"status":"ok"}` |
 | GET | `/api/apiaries` | список пасек |
 | POST | `/api/apiaries` | создать пасеку (`ApiaryCreate`) |
 | GET | `/api/apiaries/{id}/weather` | текущая погода и прогноз на 5 дней Open-Meteo по координатам пасеки; 404 если пасека не найдена, 422 если координаты вне диапазона, 502 если провайдер недоступен или вернул неверные данные |
+| GET | `/api/pesticides` | зарегистрированные в `PesticideField` участки: `id`, `name`, `owner`, `chemical`, `hazard_class`, `polygon` (`[[lat, lon], ...]`), `treated_at`, `safe_after`, `is_active`; не создаёт и не дополняет данные из внешних источников |
+| GET | `/api/apiaries/{id}/risks` | `{apiary_id, apiary_name, coordinates, radius_m, fields, warnings}`; `fields` содержит валидные участки на расстоянии до 3000 м от пасеки, расстояние вычисляется до границы полигона (0 м, если пасека внутри), дополнительно возвращаются `distance_m`, `risk_level`, `is_active`; `warnings` — участки с `safe_after` позже текущего UTC; 404 если пасека не найдена, 422 при невалидных координатах пасеки; некорректные полигоны, классы опасности вне 1–4 и даты `treated_at > safe_after` игнорируются |
 | GET | `/api/apiaries/{id}/hives` | ульи пасеки |
 | POST | `/api/hives` | создать улей (`HiveCreate`) |
 | GET | `/api/hives/{id}` | улей |
@@ -45,7 +47,6 @@
 | Метод | Путь | Этап |
 |---|---|---|
 | POST | endpoint приёма аудио и FFT-анализа (путь/схема TBD) | 2.3, после согласования контракта |
-| GET | `/api/pesticides`, `/api/apiaries/{id}/risks` | 4.2 |
 | POST | `/api/voice` (multipart audio) → JournalEntry | 5 |
 | GET/POST | `/api/rentals/listings`, `/api/rentals/orders` | 6 |
 | POST | `/api/fgis/mercury/vsd` | 7 |

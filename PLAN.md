@@ -47,7 +47,7 @@
 
 ## Этап 4. Внешние риски
 - [x] 4.1 Погода (Open-Meteo), `GET /api/apiaries/{id}/weather`, экран `/risks` — gemini-4-hydrogen, ветка `stage-4.1-weather`
-- [ ] 4.2 Карта пестицидов + предупреждения в радиусе 3 км
+- [x] 4.2 Карта пестицидов + предупреждения в радиусе 3 км — `GET /api/pesticides`, `GET /api/apiaries/{id}/risks`, проверка координат и расстояния до полигонов, схема без картографической подложки на `/risks`, предупреждения по `hazard_class` и неистёкшему `safe_after` — ветка `stage-4.2-pesticide-map`
 
 ## Этап 5. Голосовой ассистент
 - [ ] 5.1 STT (faster-whisper) → LLM → запись журнала
