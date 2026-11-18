@@ -1,5 +1,7 @@
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+import re
+import smtplib
 from math import cos, isfinite, radians, sqrt
 import os
 import tempfile
@@ -15,7 +17,8 @@ from .analytics.alerts import evaluate
 from .analytics.happiness import happiness_index
 from .db import get_session, init_db
 from .llm import LLMConfigurationError, LLMProviderError, generate_advice, structure_voice_journal
-from .models import Alert, Apiary, ApiaryCreate, Hive, HiveCreate, JournalEntry, JournalEntryCreate, PesticideField, Reading, ReadingIn, RentalListing, RentalOrder, Task, TaskCreate
+from .models import Alert, Apiary, ApiaryCreate, Hive, HiveCreate, JournalEntry, JournalEntryCreate, PesticideField, Reading, ReadingIn, RentalEmailAccess, RentalEmailOrder, RentalListing, Task, TaskCreate
+from .rental_email import RentalEmailConfigurationError, digest, matches, new_code, new_token, send_verification_code
 from .weather import WeatherProviderError, get_weather
 from .voice import STTConfigurationError, STTProviderError, transcribe_audio
 
@@ -51,11 +54,29 @@ class RentalModeration(BaseModel):
 class RentalOrderCreate(BaseModel):
     renter_name: str = Field(min_length=1, max_length=120)
     label_text: str = Field(default="", max_length=80)
+    renter_email: str
 
     @field_validator("renter_name", "label_text", mode="before")
     @classmethod
     def strip_order_text(cls, value: str) -> str:
         return value.strip() if isinstance(value, str) else value
+
+    @field_validator("renter_email")
+    @classmethod
+    def normalize_email(cls, value: str) -> str:
+        value = value.strip().lower()
+        if len(value) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value):
+            raise ValueError("invalid email address")
+        return value
+
+
+class RentalEmailRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+
+
+class RentalEmailCode(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    code: str = Field(min_length=6, max_length=6)
 
 
 def _listing_payload(listing: RentalListing) -> dict:
@@ -112,11 +133,130 @@ def create_rental_order(listing_id: int, data: RentalOrderCreate, s: Session = S
     renter_name = data.renter_name
     if not renter_name:
         raise HTTPException(422, "renter name is required")
-    order = RentalOrder(listing_id=listing.id, renter_name=renter_name, label_text=data.label_text)
+    order = RentalEmailOrder(
+        listing_id=listing.id, renter_name=renter_name, label_text=data.label_text,
+        renter_email=data.renter_email,
+    )
+    code = new_code()
+    order.verification_code_hash = digest(code)
+    order.verification_expires_at = datetime.now(timezone.utc) + timedelta(minutes=10)
+    s.add(RentalEmailAccess(
+        email=order.renter_email,
+        code_hash=order.verification_code_hash,
+        expires_at=order.verification_expires_at,
+    ))
     s.add(order)
     s.commit()
     s.refresh(order)
+    try:
+        send_verification_code(order.renter_email, code)
+    except RentalEmailConfigurationError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except (OSError, smtplib.SMTPException) as exc:
+        raise HTTPException(502, "verification email could not be sent") from exc
     return {"id": order.id, "listing_id": order.listing_id, "status": order.status, "created_at": order.created_at}
+
+
+@app.post("/api/rentals/email/request-code", status_code=202)
+def request_renter_email_code(data: RentalEmailRequest, s: Session = SessionDep):
+    email = data.email.strip().lower()
+    if len(email) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+        raise HTTPException(422, "invalid email address")
+    if not s.exec(select(RentalEmailOrder.id).where(RentalEmailOrder.renter_email == email)).first():
+        raise HTTPException(404, "no orders found for this email")
+    code = new_code()
+    access = RentalEmailAccess(
+        email=email, code_hash=digest(code),
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
+    )
+    s.add(access)
+    s.commit()
+    try:
+        send_verification_code(email, code)
+    except RentalEmailConfigurationError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except (OSError, smtplib.SMTPException) as exc:
+        raise HTTPException(502, "verification email could not be sent") from exc
+    return {"status": "sent"}
+
+
+@app.post("/api/rentals/email/verify")
+def verify_renter_email(data: RentalEmailCode, s: Session = SessionDep):
+    email = data.email.strip().lower()
+    now = datetime.now(timezone.utc)
+    access = s.exec(
+        select(RentalEmailAccess).where(
+            RentalEmailAccess.email == email,
+            RentalEmailAccess.verified_at.is_(None),
+            RentalEmailAccess.expires_at > now,
+        ).order_by(RentalEmailAccess.id.desc())
+    ).first()
+    if not access:
+        raise HTTPException(400, "invalid or expired verification code")
+    if access.attempts >= 5:
+        access.code_hash = ""
+        access.expires_at = now
+        s.add(access)
+        s.commit()
+        raise HTTPException(400, "invalid or expired verification code")
+    if not matches(data.code, access.code_hash):
+        access.attempts += 1
+        if access.attempts >= 5:
+            access.code_hash = ""
+            access.expires_at = now
+        s.add(access)
+        s.commit()
+        raise HTTPException(400, "invalid or expired verification code")
+    token = new_token()
+    access.verified_at = now
+    access.access_token_hash = digest(token)
+    access.access_expires_at = now + timedelta(days=30)
+    orders = s.exec(
+        select(RentalEmailOrder).where(RentalEmailOrder.renter_email == email)
+    ).all()
+    for order in orders:
+        order.email_verified_at = now
+        order.verification_code_hash = None
+        order.verification_expires_at = None
+        order.access_token_hash = digest(token)
+        order.access_expires_at = access.access_expires_at
+        s.add(order)
+    s.add(access)
+    s.commit()
+    return {"access_token": token, "token_type": "bearer", "expires_at": access.access_expires_at}
+
+
+@app.get("/api/rentals/orders")
+def list_renter_orders(authorization: str | None = Header(None), s: Session = SessionDep):
+    scheme, _, token = (authorization or "").partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        raise HTTPException(401, "bearer access token required")
+    now = datetime.now(timezone.utc)
+    token_hash = digest(token)
+    owner = s.exec(select(RentalEmailAccess).where(
+        RentalEmailAccess.access_token_hash == token_hash,
+        RentalEmailAccess.access_expires_at > now,
+    )).first()
+    if not owner:
+        raise HTTPException(401, "invalid or expired access token")
+    result = []
+    orders = s.exec(
+        select(RentalEmailOrder).where(RentalEmailOrder.renter_email == owner.email)
+        .order_by(RentalEmailOrder.created_at.desc())
+    ).all()
+    for order in orders:
+        listing = s.get(RentalListing, order.listing_id)
+        if not listing:
+            continue
+        apiary = s.get(Apiary, listing.apiary_id)
+        hive = s.get(Hive, listing.hive_id)
+        if not apiary or not hive or hive.apiary_id != apiary.id:
+            continue
+        result.append({
+            "id": order.id, "listing_id": listing.id, "status": order.status, "created_at": order.created_at,
+            "listing": _public_listing_payload(listing, apiary, hive),
+        })
+    return result
 
 
 @app.post("/api/rentals/listings", status_code=201)

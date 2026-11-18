@@ -12,6 +12,7 @@ const navigation = [
   { label: "Схема пасеки", href: "/apiary", icon: "⌗" },
   { label: "Внешние риски", href: "/risks", icon: "◇" },
   { label: "Объявления", href: "/rentals", icon: "⌂" },
+  { label: "Мои аренды", href: "/rentals#renter-cabinet", icon: "▤" },
 ];
 
 export function Sidebar() {
@@ -27,7 +28,8 @@ export function Sidebar() {
       <div className="nav-caption">ПАСЕКА</div>
       <nav className="navigation" aria-label="Основная навигация">
         {navigation.map((item) => {
-          const active = pathname === item.href || (item.href !== "/" && pathname.startsWith(`${item.href}/`));
+          const itemPath = item.href.split("#")[0];
+          const active = pathname === itemPath || (itemPath !== "/" && pathname.startsWith(`${itemPath}/`));
           return (
             <Link
               className={`nav-link${active ? " nav-link-active" : ""}`}

@@ -127,3 +127,30 @@ class RentalOrder(SQLModel, table=True):
     label_text: str = ""
     status: str = "new"  # new | paid | active | finished
     created_at: datetime = Field(default_factory=utcnow)
+
+
+class RentalEmailOrder(SQLModel, table=True):
+    """Email-backed renter order, isolated to preserve legacy rental_order SQLite schema."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    listing_id: int = Field(foreign_key="rentallisting.id", index=True)
+    renter_name: str
+    label_text: str = ""
+    renter_email: str = Field(index=True)
+    status: str = "new"
+    created_at: datetime = Field(default_factory=utcnow)
+    email_verified_at: Optional[datetime] = None
+    verification_code_hash: Optional[str] = None
+    verification_expires_at: Optional[datetime] = None
+    access_token_hash: Optional[str] = None
+    access_expires_at: Optional[datetime] = None
+
+
+class RentalEmailAccess(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    email: str = Field(index=True)
+    code_hash: str
+    expires_at: datetime
+    attempts: int = 0
+    verified_at: Optional[datetime] = None
+    access_token_hash: Optional[str] = None
+    access_expires_at: Optional[datetime] = None

@@ -1,0 +1,50 @@
+import hashlib
+import hmac
+import os
+import secrets
+import smtplib
+from email.message import EmailMessage
+
+
+class RentalEmailConfigurationError(RuntimeError):
+    pass
+
+
+def digest(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def send_verification_code(address: str, code: str) -> None:
+    host = os.getenv("SMTP_HOST", "").strip()
+    sender = os.getenv("SMTP_SENDER", os.getenv("SMTP_USER", "")).strip()
+    if not host or not sender:
+        raise RentalEmailConfigurationError("email delivery is not configured")
+    try:
+        port = int(os.getenv("SMTP_PORT", "587"))
+    except ValueError as exc:
+        raise RentalEmailConfigurationError("invalid SMTP_PORT") from exc
+
+    message = EmailMessage()
+    message["Subject"] = "Rental order email verification"
+    message["From"] = sender
+    message["To"] = address
+    message.set_content(f"Your one-time verification code is: {code}\nIt expires in 10 minutes.")
+    username = os.getenv("SMTP_USER", "").strip()
+    password = os.getenv("SMTP_PASSWORD", "")
+    with smtplib.SMTP(host, port, timeout=10) as smtp:
+        smtp.starttls()
+        if username:
+            smtp.login(username, password)
+        smtp.send_message(message)
+
+
+def new_code() -> str:
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def new_token() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def matches(value: str, expected_hash: str | None) -> bool:
+    return bool(expected_hash) and hmac.compare_digest(digest(value), expected_hash)
