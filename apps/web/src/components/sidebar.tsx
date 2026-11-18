@@ -11,6 +11,7 @@ const navigation = [
   { label: "Журнал", href: "/journal", icon: "≡" },
   { label: "Схема пасеки", href: "/apiary", icon: "⌗" },
   { label: "Внешние риски", href: "/risks", icon: "◇" },
+  { label: "Объявления", href: "/rentals", icon: "⌂" },
 ];
 
 export function Sidebar() {

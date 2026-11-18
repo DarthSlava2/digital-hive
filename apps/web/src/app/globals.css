@@ -362,6 +362,45 @@ button:disabled { cursor: wait; opacity: .65; }
 .weather-details strong { font-size: 14px; font-weight: 600; }
 .weather-observed { grid-column: 1 / -1; border-top: 1px solid #f0f2ef; padding-top: 10px; color: #89918a; font-size: 10px; }
 .weather-forecast { margin-top: 28px; }
+.rentals-workspace { max-width: 1040px; }
+.rentals-workspace > .page-heading { margin-bottom: 18px; }
+.rentals-compose, .rentals-public { border-bottom: 1px solid var(--line); padding: 0 0 24px; }
+.rentals-public { margin-top: 25px; }
+.rentals-compose .section-heading span, .rentals-public .section-heading span { display: block; margin-top: 4px; color: #858e86; font-size: 10px; }
+.rentals-selectors { margin: 16px 0; }
+.rental-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) minmax(150px, .65fr) auto; align-items: end; gap: 11px; }
+.rental-form label, .moderation-controls label { display: grid; min-width: 0; gap: 6px; color: #687269; font-size: 10px; font-weight: 600; }
+.rental-form input, .rental-form textarea, .moderation-controls input { width: 100%; min-width: 0; min-height: 36px; border: 1px solid #dfe4df; border-radius: 4px; background: white; padding: 8px 9px; color: #303832; font: inherit; font-size: 11px; }
+.rental-form textarea { min-height: 60px; resize: vertical; }
+.rental-form input:focus-visible, .rental-form textarea:focus-visible, .moderation-controls input:focus-visible { outline: 2px solid #ff8b61; outline-offset: 1px; }
+.rental-form .primary-button { white-space: nowrap; }
+.rental-list { border-top: 1px solid var(--line); }
+.rental-item { border-bottom: 1px solid var(--line); padding: 14px 3px; }
+.rental-item-heading { display: flex; justify-content: space-between; gap: 16px; }
+.rental-location { color: #858e86; font-size: 10px; }
+.rental-item h3 { margin: 5px 0 0; font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
+.rental-item-heading > strong { flex: 0 0 auto; color: #3f6541; font-size: 13px; text-align: right; }
+.rental-item-heading small { color: #858e86; font-size: 9px; font-weight: 400; }
+.rental-item > p { margin: 8px 0; color: #667168; font-size: 11px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rental-status { color: #557a52; font-size: 10px; }
+.moderation-section { margin-top: 25px; border-top: 1px solid var(--line); padding-top: 15px; }
+.moderation-section summary { color: #566158; font-size: 12px; font-weight: 650; cursor: pointer; }
+.moderation-section > p { color: #858e86; font-size: 10px; line-height: 1.5; }
+.moderation-controls { display: flex; align-items: end; gap: 10px; margin: 12px 0; }
+.moderation-controls label { width: min(340px, 100%); }
+.moderation-section .rental-item .moderation-controls { justify-content: flex-end; }
+@media (max-width: 760px) {
+  .rental-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rental-form .primary-button { justify-self: start; }
+}
+@media (max-width: 480px) {
+  .rental-form { grid-template-columns: 1fr; }
+  .moderation-controls { align-items: stretch; flex-direction: column; }
+  .moderation-controls label { width: 100%; }
+  .moderation-controls button { align-self: flex-start; }
+  .rental-item-heading { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .rental-item-heading > strong { text-align: left; }
+}
 .weather-forecast .section-heading { margin-bottom: 10px; }
 .forecast-list { border-top: 1px solid var(--line); }
 .forecast-day { display: grid; min-height: 54px; grid-template-columns: minmax(90px, .8fr) minmax(120px, 1.3fr) minmax(70px, .6fr) minmax(110px, .9fr); align-items: center; gap: 12px; border-bottom: 1px solid var(--line); padding: 8px 6px; }
@@ -391,7 +430,7 @@ button:disabled { cursor: wait; opacity: .65; }
 @media (max-width: 760px) {
   .sidebar { inset: auto 0 0; width: auto; height: 62px; flex-direction: row; align-items: center; border-top: 1px solid var(--line); border-right: 0; padding: 0 8px; }
   .brand, .nav-caption, .sidebar-footer { display: none; }
-  .navigation { width: 100%; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; }
+  .navigation { width: 100%; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 2px; }
   .nav-link { min-width: 0; min-height: 48px; flex-direction: column; justify-content: center; gap: 3px; padding: 3px 1px; font-size: 9px; text-align: center; }
   .nav-icon { height: 18px; font-size: 16px; }
   .main-content { margin-left: 0; padding-bottom: 62px; }

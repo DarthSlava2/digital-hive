@@ -2,7 +2,7 @@
 
 База: `http://127.0.0.1:8000`. Все ответы JSON, время — ISO 8601 UTC. Интерактивно: `/docs`.
 
-## Реализовано (этапы 0–4.2)
+## Реализовано
 | Метод | Путь | Описание |
 |---|---|---|
 | GET | `/api/health` | `{"status":"ok"}` |
@@ -26,6 +26,12 @@
 | POST | `/api/tasks/{id}/complete` | отметить задачу выполненной; 404 если задача не найдена |
 | GET | `/api/journal?hive_id=&from=&to=` | записи журнала от новых к старым; диапазон времени необязательный, `to` исключительно |
 | POST | `/api/journal` | создать запись: `hive_id`, `kind` (`inspection\|feeding\|treatment\|auto\|note`), `text`, опционально `ts`, `data`, `author`; 404 если улей не найден |
+| GET | `/api/rentals/listings` | публично — только одобренные объявления; фильтр `status=draft\|pending\|approved\|rejected` доступен только с `X-Moderator-Token` |
+| POST | `/api/rentals/listings` | создать черновик по `apiary_id`, `hive_id`, `title`, `description`, `price_rub`; проверяет существование пасеки и принадлежность ей улья |
+| POST | `/api/rentals/listings/{id}/submit` | передать черновик на проверку (`draft` → `pending`); требует `X-Moderator-Token` до появления авторизации владельцев |
+| POST | `/api/rentals/listings/{id}/moderate` | решение модератора (`pending` → `approved\|rejected`), требует `X-Moderator-Token` |
+
+Для всех непубличных операций объявлений задайте секрет `RENTAL_MODERATOR_TOKEN` в окружении API. Без настроенного секрета или при неверном токене API отвечает `403`. Это временная MVP-граница доступа: система пока не имеет учётных записей и не подтверждает владение пасекой, поэтому создание объявления не доказывает, что отправитель — её владелец; отправка черновика на модерацию ограничена тем же доверенным токеном. Допустимы только переходы `draft` → `pending` → `approved|rejected`; повторный или недопустимый переход отвечает `409`. Новые объявления всегда создаются в `draft` и не видны в публичной выдаче.
 
 `POST /api/alerts/{id}/advice` использует OpenAI-совместимый `POST {LLM_BASE_URL}/chat/completions`.
 Конфигурация берётся только из переменных окружения `LLM_API_KEY`, `LLM_BASE_URL` и `LLM_MODEL`.
@@ -47,7 +53,7 @@
 | Метод | Путь | Этап |
 |---|---|---|
 | POST | endpoint приёма аудио и FFT-анализа (путь/схема TBD) | 2.3, после согласования контракта |
-| GET/POST | `/api/rentals/listings`, `/api/rentals/orders` | 6 |
+| GET/POST | `/api/rentals/orders` | 6.2+ |
 | POST | `/api/fgis/mercury/vsd` | 7 |
 
 ### Голосовой ввод (этап 5.1)
