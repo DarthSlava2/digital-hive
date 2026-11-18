@@ -320,6 +320,32 @@ button:disabled { cursor: wait; opacity: .65; }
   .apiary-hive-position { width: 70px; }
   .apiary-hive-list { grid-template-columns: 1fr; }
 }
+.risks-workspace { max-width: 1040px; }
+.risks-selectors { margin-bottom: 24px; }
+.weather-current { display: grid; grid-template-columns: minmax(170px, .8fr) minmax(260px, 1.2fr); gap: 20px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: white; padding: 22px 24px 15px; }
+.weather-current-main h2 { margin: 2px 0; color: #cf4214; font-size: 50px; font-weight: 600; line-height: 1.15; }
+.weather-current-main > p:last-child { margin: 2px 0; color: #606b62; font-size: 13px; }
+.weather-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; align-content: center; }
+.weather-details div { display: grid; gap: 5px; }
+.weather-details span, .forecast-rain { color: #838c84; font-size: 10px; }
+.weather-details strong { font-size: 14px; font-weight: 600; }
+.weather-observed { grid-column: 1 / -1; border-top: 1px solid #f0f2ef; padding-top: 10px; color: #89918a; font-size: 10px; }
+.weather-forecast { margin-top: 28px; }
+.weather-forecast .section-heading { margin-bottom: 10px; }
+.forecast-list { border-top: 1px solid var(--line); }
+.forecast-day { display: grid; min-height: 54px; grid-template-columns: minmax(90px, .8fr) minmax(120px, 1.3fr) minmax(70px, .6fr) minmax(110px, .9fr); align-items: center; gap: 12px; border-bottom: 1px solid var(--line); padding: 8px 6px; }
+.forecast-day time { color: #59645b; font-size: 11px; text-transform: capitalize; }
+.forecast-condition { color: #737e75; font-size: 11px; }
+.forecast-temperature { display: flex; gap: 10px; align-items: baseline; }
+.forecast-temperature strong { color: #303832; font-size: 13px; }
+.forecast-temperature span { color: #8a938b; font-size: 11px; }
+@media (max-width: 600px) {
+  .weather-current { grid-template-columns: 1fr; gap: 17px; padding: 18px; }
+  .weather-current-main h2 { font-size: 43px; }
+  .forecast-day { grid-template-columns: minmax(75px, .8fr) minmax(80px, 1fr) minmax(54px, .5fr); gap: 7px; }
+  .forecast-condition { font-size: 10px; }
+  .forecast-rain { grid-column: 2 / -1; margin-top: -8px; }
+}
 .event-mark { display: grid; width: 28px; height: 28px; flex: 0 0 auto; place-items: center; border-radius: 50%; background: #edf5eb; color: #527b4d; font-size: 13px; font-weight: 700; }
 .event-warn { background: #fff5dc; color: #a47a18; }.event-critical { background: #fff0ec; color: #b7462a; }
 .event-row > div { min-width: 0; flex: 1; }.event-row strong { font-size: 11px; }.event-row p, .event-unavailable { margin: 4px 0 0; color: #838c84; font-size: 10px; line-height: 1.5; }.event-row time { flex: 0 0 auto; color: #858e86; font-size: 10px; }

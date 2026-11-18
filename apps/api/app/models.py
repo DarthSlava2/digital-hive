@@ -12,8 +12,8 @@ def utcnow() -> datetime:
 class ApiaryCreate(SQLModel):
     name: str
     region: str
-    lat: float
-    lon: float
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
 
 
 class Apiary(ApiaryCreate, table=True):
