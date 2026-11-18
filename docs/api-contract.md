@@ -27,7 +27,9 @@
 | GET | `/api/journal?hive_id=&from=&to=` | записи журнала от новых к старым; диапазон времени необязательный, `to` исключительно |
 | POST | `/api/journal` | создать запись: `hive_id`, `kind` (`inspection\|feeding\|treatment\|auto\|note`), `text`, опционально `ts`, `data`, `author`; 404 если улей не найден |
 | GET | `/api/rentals/listings` | публично — только одобренные объявления; фильтр `status=draft\|pending\|approved\|rejected` доступен только с `X-Moderator-Token` |
+| GET | `/api/rentals/listings/{id}` | публичная карточка только одобренного объявления: `id`, `apiary_id`, `apiary_name`, `region`, `latitude`, `longitude`, `hive_id`, `hive_number`, `title`, `description`, `price_rub`; статус и фотографии не раскрываются, иначе 404 |
 | POST | `/api/rentals/listings` | создать черновик по `apiary_id`, `hive_id`, `title`, `description`, `price_rub`; проверяет существование пасеки и принадлежность ей улья |
+| POST | `/api/rentals/listings/{id}/orders` | оформить заказ только на одобренное объявление: `renter_name` (1–120 символов после обрезки пробелов), опционально `label_text` (до 80 символов); сохраняет заказ со статусом `new`, возвращает `id`, `listing_id`, `status`, `created_at` без имени и текста этикетки; 404 если объявление отсутствует или не одобрено, 422 при ошибке валидации |
 | POST | `/api/rentals/listings/{id}/submit` | передать черновик на проверку (`draft` → `pending`); требует `X-Moderator-Token` до появления авторизации владельцев |
 | POST | `/api/rentals/listings/{id}/moderate` | решение модератора (`pending` → `approved\|rejected`), требует `X-Moderator-Token` |
 

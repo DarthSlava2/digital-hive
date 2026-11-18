@@ -4,10 +4,10 @@ import { useCallback, useEffect, useState } from "react";
 
 type Apiary = { id: number; name: string; region: string };
 type Hive = { id: number; number: number };
-type Listing = { id: number; apiary_id: number; hive_id: number; title: string; description: string; price_rub: number; status: "draft" | "pending" | "approved" | "rejected" };
+type Listing = { id: number; apiary_id: number; apiary_name?: string; region?: string; latitude?: number; longitude?: number; hive_id: number; hive_number?: number; title: string; description: string; price_rub: number; status?: "draft" | "pending" | "approved" | "rejected" };
 
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/$/, "");
-const statusLabels: Record<Listing["status"], string> = { draft: "Черновик", pending: "На проверке", approved: "Одобрено", rejected: "Отклонено" };
+const statusLabels: Record<NonNullable<Listing["status"]>, string> = { draft: "Черновик", pending: "На проверке", approved: "Одобрено", rejected: "Отклонено" };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, { cache: "no-store", ...init });
@@ -30,6 +30,9 @@ export default function RentalsPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [selectedListing, setSelectedListing] = useState<Listing | null>(null);
+  const [renterName, setRenterName] = useState("");
+  const [labelText, setLabelText] = useState("");
 
   const loadPublic = useCallback(async () => {
     try { setListings(await request<Listing[]>("/api/rentals/listings")); }
@@ -81,6 +84,24 @@ export default function RentalsPage() {
     } catch { setError("Не удалось сохранить решение модератора."); }
   }
 
+  async function showListing(id: number) {
+    setError(""); setNotice("");
+    try { setSelectedListing(await request<Listing>(`/api/rentals/listings/${id}`)); }
+    catch { setError("Не удалось загрузить карточку объявления."); }
+  }
+
+  async function orderRental(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedListing) return;
+    setSaving(true); setError(""); setNotice("");
+    try {
+      const order = await request<{ id: number }>(`/api/rentals/listings/${selectedListing.id}/orders`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ renter_name: renterName.trim(), label_text: labelText.trim() }) });
+      setNotice(`Заявка № ${order.id} отправлена. Пасечник свяжется с вами.`);
+      setSelectedListing(null); setRenterName(""); setLabelText("");
+    } catch { setError("Не удалось оформить заявку. Проверьте имя и попробуйте снова."); }
+    finally { setSaving(false); }
+  }
+
   return <div className="workspace rentals-workspace">
     <header className="page-heading"><div><p className="eyebrow">ТВОЙ УЛЕЙ / ОБЪЯВЛЕНИЯ</p><h1>Аренда ульев</h1></div></header>
     {error && <div className="notice notice-error" role="alert">{error}</div>}
@@ -93,8 +114,9 @@ export default function RentalsPage() {
       </>}
     </section>
     <section className="rentals-public" aria-labelledby="public-listings-title"><div className="section-heading"><div><h2 id="public-listings-title">Доступные объявления</h2><span>{listings.length} опубликовано</span></div><button className="refresh-button" type="button" onClick={() => void loadPublic()}>Обновить</button></div>
-      {loading ? <p className="analytics-message">Загружаем объявления…</p> : listings.length === 0 ? <div className="empty-state"><h2>Объявлений пока нет</h2><p>Одобренные предложения появятся здесь после проверки модератором.</p></div> : <div className="rental-list">{listings.map((listing) => <article className="rental-item" key={listing.id}><div className="rental-item-heading"><div><span className="rental-location">Пасека № {listing.apiary_id} · улей № {listing.hive_id}</span><h3>{listing.title}</h3></div><strong>{new Intl.NumberFormat("ru-RU").format(listing.price_rub)} ₽<small> / сезон</small></strong></div><p>{listing.description || "Описание не указано."}</p><span className="rental-status">{statusLabels[listing.status]}</span></article>)}</div>}
+      {loading ? <p className="analytics-message">Загружаем объявления…</p> : listings.length === 0 ? <div className="empty-state"><h2>Объявлений пока нет</h2><p>Одобренные предложения появятся здесь после проверки модератором.</p></div> : <div className="rental-list">{listings.map((listing) => <article className="rental-item" key={listing.id}><div className="rental-item-heading"><div><span className="rental-location">{listing.apiary_name || `Пасека № ${listing.apiary_id}`} · улей № {listing.hive_number ?? listing.hive_id}{listing.region ? ` · ${listing.region}` : ""}</span><h3>{listing.title}</h3></div><strong>{new Intl.NumberFormat("ru-RU").format(listing.price_rub)} ₽<small> / сезон</small></strong></div><p>{listing.description || "Описание не указано."}</p><button className="secondary-button" type="button" onClick={() => void showListing(listing.id)}>Подробнее и арендовать</button></article>)}</div>}
     </section>
+    {selectedListing && <section className="rental-detail" aria-labelledby="rental-detail-title"><div className="section-heading"><h2 id="rental-detail-title">{selectedListing.title}</h2><button className="refresh-button" type="button" onClick={() => setSelectedListing(null)} aria-label="Закрыть карточку">Закрыть</button></div><p className="rental-location">{selectedListing.apiary_name} · {selectedListing.region} · улей № {selectedListing.hive_number}</p><p>{selectedListing.description || "Описание не указано."}</p><p className="rental-price">{new Intl.NumberFormat("ru-RU").format(selectedListing.price_rub)} ₽ за сезон</p>{selectedListing.latitude !== undefined && selectedListing.longitude !== undefined && <p>Координаты пасеки: {selectedListing.latitude.toFixed(4)}, {selectedListing.longitude.toFixed(4)}</p>}<form className="rental-order-form" onSubmit={orderRental}><label>Ваше имя<input required minLength={1} maxLength={120} value={renterName} onChange={(event) => setRenterName(event.target.value)} /></label><label>Текст для этикетки (необязательно)<input maxLength={80} value={labelText} onChange={(event) => setLabelText(event.target.value)} /></label><button className="primary-button" type="submit" disabled={saving || !renterName.trim()}>{saving ? "Отправляем…" : "Оформить аренду"}</button></form></section>}
     <details className="moderation-section"><summary>Модерация объявлений</summary><p>Доступ требует токена RENTAL_MODERATOR_TOKEN, заданного в окружении API.</p><div className="moderation-controls"><label>Токен модератора<input type="password" autoComplete="off" value={moderatorToken} onChange={(event) => setModeratorToken(event.target.value)} /></label><button className="secondary-button" type="button" onClick={() => void loadModeration()} disabled={!moderatorToken}>Загрузить очередь</button></div>{moderation.map((listing) => <article className="rental-item" key={listing.id}><h3>{listing.title}</h3><p>{listing.description}</p><div className="moderation-controls"><button className="secondary-button" type="button" onClick={() => void decide(listing, "rejected")}>Отклонить</button><button className="primary-button" type="button" onClick={() => void decide(listing, "approved")}>Одобрить</button></div></article>)}</details>
   </div>;
 }

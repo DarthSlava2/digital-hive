@@ -8,14 +8,14 @@ from typing import Literal, Optional
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlmodel import Session, select
 
 from .analytics.alerts import evaluate
 from .analytics.happiness import happiness_index
 from .db import get_session, init_db
 from .llm import LLMConfigurationError, LLMProviderError, generate_advice, structure_voice_journal
-from .models import Alert, Apiary, ApiaryCreate, Hive, HiveCreate, JournalEntry, JournalEntryCreate, PesticideField, Reading, ReadingIn, RentalListing, Task, TaskCreate
+from .models import Alert, Apiary, ApiaryCreate, Hive, HiveCreate, JournalEntry, JournalEntryCreate, PesticideField, Reading, ReadingIn, RentalListing, RentalOrder, Task, TaskCreate
 from .weather import WeatherProviderError, get_weather
 from .voice import STTConfigurationError, STTProviderError, transcribe_audio
 
@@ -48,8 +48,27 @@ class RentalModeration(BaseModel):
     status: Literal["approved", "rejected"]
 
 
+class RentalOrderCreate(BaseModel):
+    renter_name: str = Field(min_length=1, max_length=120)
+    label_text: str = Field(default="", max_length=80)
+
+    @field_validator("renter_name", "label_text", mode="before")
+    @classmethod
+    def strip_order_text(cls, value: str) -> str:
+        return value.strip() if isinstance(value, str) else value
+
+
 def _listing_payload(listing: RentalListing) -> dict:
     return listing.model_dump()
+
+
+def _public_listing_payload(listing: RentalListing, apiary: Apiary, hive: Hive) -> dict:
+    return {
+        "id": listing.id, "apiary_id": apiary.id, "apiary_name": apiary.name,
+        "region": apiary.region, "latitude": apiary.lat, "longitude": apiary.lon,
+        "hive_id": hive.id, "hive_number": hive.number, "title": listing.title,
+        "description": listing.description, "price_rub": listing.price_rub,
+    }
 
 
 def _moderator_required(x_moderator_token: str | None) -> None:
@@ -71,6 +90,33 @@ def list_rental_listings(
     else:
         query = query.where(RentalListing.status == "approved")
     return [_listing_payload(item) for item in s.exec(query).all()]
+
+
+@app.get("/api/rentals/listings/{listing_id}")
+def get_rental_listing(listing_id: int, s: Session = SessionDep):
+    listing = s.get(RentalListing, listing_id)
+    if not listing or listing.status != "approved":
+        raise HTTPException(404, "listing not found")
+    apiary = s.get(Apiary, listing.apiary_id)
+    hive = s.get(Hive, listing.hive_id)
+    if not apiary or not hive or hive.apiary_id != apiary.id:
+        raise HTTPException(404, "listing not found")
+    return _public_listing_payload(listing, apiary, hive)
+
+
+@app.post("/api/rentals/listings/{listing_id}/orders", status_code=201)
+def create_rental_order(listing_id: int, data: RentalOrderCreate, s: Session = SessionDep):
+    listing = s.get(RentalListing, listing_id)
+    if not listing or listing.status != "approved":
+        raise HTTPException(404, "listing not found")
+    renter_name = data.renter_name
+    if not renter_name:
+        raise HTTPException(422, "renter name is required")
+    order = RentalOrder(listing_id=listing.id, renter_name=renter_name, label_text=data.label_text)
+    s.add(order)
+    s.commit()
+    s.refresh(order)
+    return {"id": order.id, "listing_id": order.listing_id, "status": order.status, "created_at": order.created_at}
 
 
 @app.post("/api/rentals/listings", status_code=201)
