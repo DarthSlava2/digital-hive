@@ -1,0 +1,46 @@
+from conftest import make_reading
+
+
+def test_health(client):
+    assert client.get("/api/health").json() == {"status": "ok"}
+
+
+def test_hive_requires_apiary(client):
+    assert client.post("/api/hives", json={"apiary_id": 999, "number": 1}).status_code == 404
+
+
+def test_ingest_and_raw(client, hive):
+    rs = [make_reading(hive["id"], f"2026-06-01T10:{m:02d}:00Z", temp_in=34 + m / 10) for m in range(0, 30, 10)]
+    assert client.post("/api/readings", json={"readings": rs}).json() == {"accepted": 3}
+    raw = client.get(f"/api/hives/{hive['id']}/readings").json()
+    assert len(raw) == 3 and raw[0]["temp_in"] == 34.0
+
+
+def test_ingest_unknown_hive(client):
+    r = client.post("/api/readings", json={"readings": [make_reading(42, "2026-06-01T10:00:00Z")]})
+    assert r.status_code == 422
+
+
+def test_hour_bucket(client, hive):
+    rs = [
+        make_reading(hive["id"], "2026-06-01T10:05:00Z", temp_in=34, weight_kg=48.0),
+        make_reading(hive["id"], "2026-06-01T10:45:00Z", temp_in=36, weight_kg=48.4, lid_open=True),
+        make_reading(hive["id"], "2026-06-01T11:10:00Z", temp_in=35, weight_kg=48.5),
+    ]
+    client.post("/api/readings", json={"readings": rs})
+    pts = client.get(f"/api/hives/{hive['id']}/readings", params={"bucket": "hour"}).json()
+    assert len(pts) == 2
+    assert pts[0]["temp_in"] == 35.0 and pts[0]["weight_kg"] == 48.4 and pts[0]["lid_open"] is True
+    assert pts[0]["count"] == 2
+
+
+def test_range_filter_and_latest(client, hive):
+    rs = [make_reading(hive["id"], f"2026-06-0{d}T12:00:00Z", weight_kg=40 + d) for d in (1, 2, 3)]
+    client.post("/api/readings", json={"readings": rs})
+    got = client.get(f"/api/hives/{hive['id']}/readings", params={"from": "2026-06-02T00:00:00Z"}).json()
+    assert [g["weight_kg"] for g in got] == [42, 43]
+    assert client.get(f"/api/hives/{hive['id']}/latest").json()["weight_kg"] == 43
+
+
+def test_latest_empty(client, hive):
+    assert client.get(f"/api/hives/{hive['id']}/latest").status_code == 404

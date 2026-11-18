@@ -1,0 +1,112 @@
+from datetime import datetime, timezone
+from typing import Optional
+
+from sqlalchemy import JSON, Column
+from sqlmodel import Field, SQLModel
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class ApiaryCreate(SQLModel):
+    name: str
+    region: str
+    lat: float
+    lon: float
+
+
+class Apiary(ApiaryCreate, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+
+
+class HiveCreate(SQLModel):
+    apiary_id: int = Field(foreign_key="apiary.id", index=True)
+    number: int
+    scheme_x: float = 0  # позиция на схеме пасеки, 0..1
+    scheme_y: float = 0
+    for_rent: bool = False
+
+
+class Hive(HiveCreate, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+
+
+class ReadingIn(SQLModel):
+    hive_id: int = Field(foreign_key="hive.id", index=True)
+    ts: datetime = Field(index=True)
+    temp_in: float
+    temp_out: float
+    humidity: float
+    co2_ppm: float
+    weight_kg: float
+    sound_db: float
+    sound_freq_hz: float
+    tilt_deg: float
+    lid_open: bool
+
+
+class Reading(ReadingIn, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+
+
+class Alert(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    hive_id: int = Field(foreign_key="hive.id", index=True)
+    ts: datetime = Field(default_factory=utcnow, index=True)
+    kind: str  # overheat | humidity | co2 | swarm | stress | lid_open | fall | weight_drop | pesticide
+    severity: str  # info | warn | critical
+    message: str
+    advice: Optional[str] = None
+    resolved: bool = False
+
+
+class JournalEntry(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    hive_id: int = Field(foreign_key="hive.id", index=True)
+    ts: datetime = Field(default_factory=utcnow, index=True)
+    kind: str  # inspection | feeding | treatment | auto | note
+    text: str = ""
+    data: dict = Field(default_factory=dict, sa_column=Column(JSON))
+    author: str = "system"
+
+
+class Task(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    hive_id: int = Field(foreign_key="hive.id", index=True)
+    title: str
+    due_at: datetime
+    remind_at: Optional[datetime] = None
+    assignee: Optional[str] = None
+    done: bool = False
+
+
+class PesticideField(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    name: str
+    owner: str
+    chemical: str
+    hazard_class: int  # 1..4, 1 — самый опасный для пчёл
+    polygon: list = Field(default_factory=list, sa_column=Column(JSON))  # [[lat, lon], ...]
+    treated_at: datetime
+    safe_after: datetime
+
+
+class RentalListing(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    apiary_id: int = Field(foreign_key="apiary.id", index=True)
+    hive_id: int = Field(foreign_key="hive.id")
+    title: str
+    description: str
+    price_rub: int
+    photos: list = Field(default_factory=list, sa_column=Column(JSON))
+    status: str = "draft"  # draft | pending | approved | rejected
+
+
+class RentalOrder(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    listing_id: int = Field(foreign_key="rentallisting.id", index=True)
+    renter_name: str
+    label_text: str = ""
+    status: str = "new"  # new | paid | active | finished
+    created_at: datetime = Field(default_factory=utcnow)

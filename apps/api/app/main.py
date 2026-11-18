@@ -1,0 +1,140 @@
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from typing import Literal, Optional
+
+from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from sqlmodel import Session, select
+
+from .db import get_session, init_db
+from .models import Apiary, ApiaryCreate, Hive, HiveCreate, Reading, ReadingIn
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    init_db()
+    yield
+
+
+app = FastAPI(title="Цифровой улей API", version="0.1.0", lifespan=lifespan)
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+SessionDep = Depends(get_session)
+
+
+def _utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.get("/api/apiaries", response_model=list[Apiary])
+def list_apiaries(s: Session = SessionDep):
+    return s.exec(select(Apiary)).all()
+
+
+@app.post("/api/apiaries", response_model=Apiary, status_code=201)
+def create_apiary(data: ApiaryCreate, s: Session = SessionDep):
+    obj = Apiary.model_validate(data)
+    s.add(obj)
+    s.commit()
+    s.refresh(obj)
+    return obj
+
+
+@app.get("/api/apiaries/{apiary_id}/hives", response_model=list[Hive])
+def list_hives(apiary_id: int, s: Session = SessionDep):
+    return s.exec(select(Hive).where(Hive.apiary_id == apiary_id).order_by(Hive.number)).all()
+
+
+@app.post("/api/hives", response_model=Hive, status_code=201)
+def create_hive(data: HiveCreate, s: Session = SessionDep):
+    if not s.get(Apiary, data.apiary_id):
+        raise HTTPException(404, "apiary not found")
+    obj = Hive.model_validate(data)
+    s.add(obj)
+    s.commit()
+    s.refresh(obj)
+    return obj
+
+
+@app.get("/api/hives/{hive_id}", response_model=Hive)
+def get_hive(hive_id: int, s: Session = SessionDep):
+    hive = s.get(Hive, hive_id)
+    if not hive:
+        raise HTTPException(404, "hive not found")
+    return hive
+
+
+class ReadingBatch(BaseModel):
+    readings: list[ReadingIn]
+
+
+@app.post("/api/readings", status_code=201)
+def ingest_readings(batch: ReadingBatch, s: Session = SessionDep):
+    hive_ids = {r.hive_id for r in batch.readings}
+    known = set(s.exec(select(Hive.id).where(Hive.id.in_(hive_ids))).all()) if hive_ids else set()
+    unknown = hive_ids - known
+    if unknown:
+        raise HTTPException(422, f"unknown hive ids: {sorted(unknown)}")
+    for r in batch.readings:
+        data = r.model_dump()
+        data["ts"] = _utc(r.ts)
+        s.add(Reading(**data))
+    s.commit()
+    return {"accepted": len(batch.readings)}
+
+
+NUMERIC = ["temp_in", "temp_out", "humidity", "co2_ppm", "sound_db", "sound_freq_hz", "tilt_deg"]
+
+
+def _bucket_key(ts: datetime, bucket: str) -> datetime:
+    ts = _utc(ts)
+    if bucket == "hour":
+        return ts.replace(minute=0, second=0, microsecond=0)
+    return ts.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+@app.get("/api/hives/{hive_id}/readings")
+def hive_readings(
+    hive_id: int,
+    from_: Optional[datetime] = Query(None, alias="from"),
+    to: Optional[datetime] = None,
+    bucket: Literal["raw", "hour", "day"] = "raw",
+    s: Session = SessionDep,
+):
+    get_hive(hive_id, s)
+    q = select(Reading).where(Reading.hive_id == hive_id)
+    if from_:
+        q = q.where(Reading.ts >= _utc(from_))
+    if to:
+        q = q.where(Reading.ts <= _utc(to))
+    rows = s.exec(q.order_by(Reading.ts)).all()
+    if bucket == "raw":
+        return [r.model_dump(exclude={"id"}) | {"ts": _utc(r.ts)} for r in rows]
+
+    groups: dict[datetime, list[Reading]] = {}
+    for r in rows:
+        groups.setdefault(_bucket_key(r.ts, bucket), []).append(r)
+    out = []
+    for key, items in groups.items():
+        point = {"hive_id": hive_id, "ts": key, "count": len(items)}
+        for f in NUMERIC:
+            point[f] = round(sum(getattr(i, f) for i in items) / len(items), 2)
+        point["weight_kg"] = items[-1].weight_kg
+        point["lid_open"] = any(i.lid_open for i in items)
+        out.append(point)
+    return out
+
+
+@app.get("/api/hives/{hive_id}/latest")
+def hive_latest(hive_id: int, s: Session = SessionDep):
+    get_hive(hive_id, s)
+    r = s.exec(select(Reading).where(Reading.hive_id == hive_id).order_by(Reading.ts.desc())).first()
+    if not r:
+        raise HTTPException(404, "no readings")
+    return r.model_dump(exclude={"id"}) | {"ts": _utc(r.ts)}

@@ -1,0 +1,33 @@
+# Контракт API
+
+База: `http://127.0.0.1:8000`. Все ответы JSON, время — ISO 8601 UTC. Интерактивно: `/docs`.
+
+## Реализовано (этап 0)
+| Метод | Путь | Описание |
+|---|---|---|
+| GET | `/api/health` | `{"status":"ok"}` |
+| GET | `/api/apiaries` | список пасек |
+| POST | `/api/apiaries` | создать пасеку (`ApiaryCreate`) |
+| GET | `/api/apiaries/{id}/hives` | ульи пасеки |
+| POST | `/api/hives` | создать улей (`HiveCreate`) |
+| GET | `/api/hives/{id}` | улей |
+| POST | `/api/readings` | пакет показаний: `{"readings":[ReadingIn,...]}` → `{"accepted":N}` |
+| GET | `/api/hives/{id}/readings?from=&to=&bucket=raw\|hour\|day` | ряд показаний; для hour/day — средние, вес — последний в интервале |
+| GET | `/api/hives/{id}/latest` | последнее показание или 404 |
+
+### ReadingIn
+```json
+{"hive_id":1,"ts":"2026-11-18T10:00:00Z","temp_in":34.8,"temp_out":12.1,"humidity":61,
+ "co2_ppm":4200,"weight_kg":48.3,"sound_db":47,"sound_freq_hz":240,"tilt_deg":1.2,"lid_open":false}
+```
+
+## Запланировано
+| Метод | Путь | Этап |
+|---|---|---|
+| GET | `/api/hives/{id}/summary` → `{"hive_id","index":0..5,"components":{metric: score0..1},"latest":Reading,"status":"ok\|warn\|critical"}` | 2.1 |
+| GET | `/api/alerts?hive_id=&resolved=` / POST `/api/alerts/{id}/resolve` | 2.2 |
+| GET/POST | `/api/journal`, `/api/tasks` | 3.5–3.6 |
+| GET | `/api/pesticides`, `/api/apiaries/{id}/risks` | 4 |
+| POST | `/api/voice` (multipart audio) → JournalEntry | 5 |
+| GET/POST | `/api/rentals/listings`, `/api/rentals/orders` | 6 |
+| POST | `/api/fgis/mercury/vsd` | 7 |
