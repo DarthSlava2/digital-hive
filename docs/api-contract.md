@@ -47,6 +47,12 @@
 | Метод | Путь | Этап |
 |---|---|---|
 | POST | endpoint приёма аудио и FFT-анализа (путь/схема TBD) | 2.3, после согласования контракта |
-| POST | `/api/voice` (multipart audio) → JournalEntry | 5 |
 | GET/POST | `/api/rentals/listings`, `/api/rentals/orders` | 6 |
 | POST | `/api/fgis/mercury/vsd` | 7 |
+
+### Голосовой ввод (этап 5.1)
+`POST /api/voice` принимает `multipart/form-data`: обязательные поля `hive_id` (целое число) и `audio` (файл). Допустимы MIME-типы `audio/mpeg`, `audio/wav`, `audio/x-wav`, `audio/mp4`, `audio/x-m4a`, `audio/ogg`, `audio/webm`, `audio/flac` с соответствующим расширением. Максимальный размер — 20 MiB. Ответ `201` — созданный `JournalEntry`; `404` — улей не найден, `413` — размер превышен, `415` — пустой/неподдерживаемый аудиофайл, `503` — отсутствующая/ошибочная конфигурация, `502` — ошибка STT/LLM или некорректный ответ LLM. Аудио временно записывается в системный temp-каталог, удаляется после распознавания и не хранится в базе или репозитории.
+
+STT использует `faster-whisper`, загружаемый лениво при первом запросе. Установка необязательной тяжёлой зависимости: `python -m pip install faster-whisper`; CPU по умолчанию использует `STT_MODEL=small`, `STT_LANGUAGE=ru`, `STT_DEVICE=cpu`, `STT_COMPUTE_TYPE=int8`. Параметры можно задавать через окружение; допустимые устройства `cpu`/`cuda`, типы вычислений `int8`, `int8_float16`, `float16`, `float32`. Первый запрос загружает модель faster-whisper из источника моделей и требует сетевого доступа; веса не загружаются при импорте API и в тестах.
+
+LLM берёт ключ и endpoint только из `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` и возвращает JSON с `kind` (`inspection|feeding|treatment|auto|note`), `text` (1–4000 символов) и объектом `data`. Записывается только прошедший валидацию объект журнала; других действий по тексту LLM не выполняется.
