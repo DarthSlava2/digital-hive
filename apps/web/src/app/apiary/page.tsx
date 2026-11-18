@@ -7,7 +7,7 @@ type Hive = { id: number; apiary_id: number; number: number; scheme_x: number; s
 type HiveStatus = "ok" | "warn" | "critical" | "unknown";
 type LoadState = "loading" | "ready" | "empty" | "error";
 
-const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/$/, "");
+const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 
 async function request<T>(path: string): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, { cache: "no-store" });
@@ -61,11 +61,6 @@ export default function ApiaryPage() {
 
   useEffect(() => {
     let cancelled = false;
-    if (!API_BASE) {
-      setError("Не задан адрес API.");
-      setState("error");
-      return;
-    }
     request<Apiary[]>("/api/apiaries").then((items) => {
       if (cancelled) return;
       setApiaries(items);

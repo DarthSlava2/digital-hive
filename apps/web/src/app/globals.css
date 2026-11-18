@@ -436,12 +436,18 @@ button:disabled { cursor: wait; opacity: .65; }
 .label-controls fieldset { min-width: 0; margin: 0; border: 0; padding: 0; }
 .label-controls legend { margin-bottom: 6px; color: #737e75; font-size: 10px; font-weight: 600; }
 .label-controls .period-control { width: fit-content; max-width: 100%; flex-wrap: wrap; }
+.label-options { display: grid; gap: 8px; margin: 0; border: 0; padding: 0; }
+.label-options legend { margin: 0; color: #737e75; font-size: 10px; font-weight: 600; }
+.label-segment { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 7px; }
+.label-segment button { min-height: 32px; border: 1px solid #dfe4df; border-radius: 4px; background: #fff; padding: 0 11px; color: #59645b; font: inherit; font-size: 11px; cursor: pointer; transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease; }
+.label-segment button:hover, .weight-quick button:hover { border-color: #ff9e7e; background: #fff8f5; color: #c23c11; }
+.label-segment button.label-option-active, .weight-quick button.label-option-active { border-color: #ff9a77; background: #fff0e9; color: #c23c11; font-weight: 650; }
 .label-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 10px; margin-top: 19px; }
 .label-fields > label { display: grid; min-width: 0; align-content: start; gap: 6px; color: #687269; font-size: 10px; font-weight: 600; }
 .label-fields > label:nth-child(7), .label-fields > label:nth-child(8), .label-fields > label:nth-child(13) { grid-column: 1 / -1; }
 .label-fields input:focus-visible, .label-rental-select select:focus-visible { outline: 2px solid #ff8b61; outline-offset: 1px; }
-.weight-quick { display: flex; flex-wrap: wrap; gap: 4px; }
-.weight-quick button { min-height: 26px; border: 1px solid #e2e6e1; border-radius: 3px; background: white; padding: 0 6px; color: #606b62; font: inherit; font-size: 9px; cursor: pointer; }
+.weight-quick { display: flex; flex-wrap: wrap; gap: 6px; }
+.weight-quick button { min-height: 28px; border: 1px solid #e2e6e1; border-radius: 4px; background: white; padding: 0 8px; color: #606b62; font: inherit; font-size: 10px; cursor: pointer; }
 .weight-quick button:hover { border-color: #ff9e7e; color: #c23c11; }
 .label-preview-area { display: grid; min-width: 0; justify-items: center; }
 .label-preview-area .section-kicker { justify-self: start; }

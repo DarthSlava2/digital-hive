@@ -7,7 +7,7 @@ type Hive = { id: number; apiary_id: number; number: number };
 type Entry = { id: number; hive_id: number; ts: string; kind: string; text: string; data: Record<string, unknown>; author: string };
 type Kind = "inspection" | "feeding" | "treatment" | "auto" | "note";
 
-const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/$/, "");
+const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const formats: Record<Kind, { label: string; title: string; template: string }> = {
   inspection: { label: "Осмотр", title: "Осмотр улья", template: "Сила семьи:\nРасплод:\nЗапасы корма:\nСостояние матки:\n" },
   feeding: { label: "Подкормка", title: "Подкормка", template: "Тип корма:\nКоличество:\n" },
@@ -48,7 +48,6 @@ export default function JournalPage() {
   }, [hiveId]);
 
   useEffect(() => {
-    if (!API_BASE) { setError("Не задан адрес API."); setLoading(false); return; }
     let cancelled = false;
     request<Apiary[]>("/api/apiaries").then(async (items) => {
       if (cancelled) return;

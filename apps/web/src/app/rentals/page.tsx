@@ -8,7 +8,7 @@ type Hive = { id: number; number: number };
 type Listing = { id: number; apiary_id: number; apiary_name?: string; region?: string; latitude?: number; longitude?: number; hive_id: number; hive_number?: number; title: string; description: string; price_rub: number; status?: "draft" | "pending" | "approved" | "rejected" };
 type RentalOrder = { id: number; listing_id: number; status: string; created_at: string; listing: { title: string; apiary_name: string; region: string; hive_number: number; price_rub: number } };
 
-const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/$/, "");
+const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const statusLabels: Record<NonNullable<Listing["status"]>, string> = { draft: "Черновик", pending: "На проверке", approved: "Одобрено", rejected: "Отклонено" };
 const orderStatusLabels: Record<string, string> = { new: "Новая", paid: "Оплачена", active: "Активна", finished: "Завершена" };
 
@@ -48,7 +48,6 @@ export default function RentalsPage() {
   }, []);
 
   useEffect(() => {
-    if (!API_BASE) { setError("Не задан адрес API."); setLoading(false); return; }
     let cancelled = false;
     request<Apiary[]>("/api/apiaries").then(async (items) => {
       if (cancelled) return;

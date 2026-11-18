@@ -9,7 +9,7 @@ type Fields = {
   batch_number: string; production_date: string; expiry_date: string; examination_conclusion: string;
 };
 
-const API = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/$/, "");
+const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const STORAGE_KEY = "mercury-vsd-session";
 const initial: Fields = {
   apiary_id: "", recipient: "", product_name: "Мёд натуральный", weight_kg: "",

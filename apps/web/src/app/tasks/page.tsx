@@ -6,7 +6,7 @@ type Apiary = { id: number; name: string; region: string };
 type Hive = { id: number; apiary_id: number; number: number };
 type TaskItem = { id: number; hive_id: number; title: string; due_at: string; remind_at: string | null; assignee: string | null; done: boolean };
 
-const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/$/, "");
+const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const monthFormatter = new Intl.DateTimeFormat("ru-RU", { month: "long", year: "numeric" });
 const dateFormatter = new Intl.DateTimeFormat("ru-RU", { weekday: "long", day: "numeric", month: "long" });
 const timeFormatter = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" });
@@ -50,7 +50,6 @@ export default function TasksPage() {
   }, [hiveId, month]);
 
   useEffect(() => {
-    if (!API_BASE) { setError("Не задан адрес API."); setLoading(false); return; }
     let cancelled = false;
     request<Apiary[]>("/api/apiaries").then(async (items) => {
       if (cancelled) return;

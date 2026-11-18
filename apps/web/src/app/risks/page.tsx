@@ -18,7 +18,7 @@ type PesticideRisks = {
   radius_m: number; fields: PesticideField[]; warnings: PesticideField[];
 };
 
-const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/$/, "");
+const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const weatherLabels: Record<number, string> = { 0: "Ясно", 1: "Преимущественно ясно", 2: "Переменная облачность", 3: "Пасмурно", 45: "Туман", 48: "Изморозь", 51: "Лёгкая морось", 53: "Морось", 55: "Сильная морось", 61: "Небольшой дождь", 63: "Дождь", 65: "Сильный дождь", 71: "Небольшой снег", 73: "Снег", 75: "Сильный снег", 80: "Ливень", 81: "Сильный ливень", 82: "Очень сильный ливень", 95: "Гроза", 96: "Гроза с градом", 99: "Сильная гроза с градом" };
 
 async function request<T>(path: string): Promise<T> {
@@ -75,7 +75,6 @@ export default function RisksPage() {
   }, []);
 
   useEffect(() => {
-    if (!API_BASE) { setError("Не задан адрес API."); setLoading(false); return; }
     let cancelled = false;
     request<Apiary[]>("/api/apiaries").then((items) => {
       if (cancelled) return;

@@ -17,7 +17,7 @@ type HistoryPoint = Reading & { count?: number };
 type LoadState = "loading" | "ready" | "empty" | "error";
 type Period = "24h" | "7d" | "30d";
 
-const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/$/, "");
+const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 
 async function getJson<T>(path: string): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, { cache: "no-store" });
@@ -137,13 +137,17 @@ export default function Home() {
   const [refreshing, setRefreshing] = useState(false);
   const selection = useRef({ apiaryId, hiveId });
 
+  useEffect(() => {
+    const section = new URLSearchParams(window.location.search).get("section");
+    if (section) document.getElementById(section)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, []);
+
   const load = useCallback(async (selectedApiary = selection.current.apiaryId, selectedHive = selection.current.hiveId) => {
     setRefreshing(true);
     setError("");
     setSummary(null);
     setLatest(null);
     try {
-      if (!API_BASE) throw new Error("Не задан NEXT_PUBLIC_API_BASE_URL");
       const apiaryData = await getJson<Apiary[]>("/api/apiaries");
       setApiaries(apiaryData);
       if (!apiaryData.length) {
@@ -251,7 +255,6 @@ export default function Home() {
         </button>
       </header>
 
-      {!API_BASE && <div className="notice notice-warning" role="status">Укажите адрес API в `NEXT_PUBLIC_API_BASE_URL` и перезапустите приложение.</div>}
       {state === "error" && <div className="notice notice-error" role="alert"><div><strong>Не удалось получить данные</strong><p>{error}. Проверьте адрес API и доступность сервера.</p></div><button type="button" onClick={() => void load()}>Повторить</button></div>}
 
       <div className="selectors">
@@ -282,7 +285,7 @@ export default function Home() {
           {metrics.map((metric) => <article className="metric" key={metric.label}><span className="metric-label">{metric.label}</span><strong>{metric.value}</strong><span className="metric-detail">{metric.detail}</span></article>)}
         </div></section>}
 
-        <section className="analytics-section" aria-labelledby="analytics-title">
+        <section id="analytics" className="analytics-section" aria-labelledby="analytics-title">
           <div className="section-heading analytics-heading"><div><h2 id="analytics-title">Аналитика телеметрии</h2><p>Динамика показателей и состояние улья</p></div>
             <div className="period-control" role="group" aria-label="Период аналитики">{periodOptions.map((option) => <button key={option.id} type="button" className={period === option.id ? "period-active" : ""} aria-pressed={period === option.id} onClick={() => setPeriod(option.id)}>{option.label}</button>)}</div>
           </div>
@@ -297,7 +300,7 @@ export default function Home() {
             : <p className="event-unavailable">Сводная оценка пока недоступна. Ниже показано последнее чтение без интерпретации состояния.</p>}
         </section>
 
-        <section className="alerts-section" aria-labelledby="alerts-title">
+        <section id="alerts" className="alerts-section" aria-labelledby="alerts-title">
           <div className="section-heading alerts-heading"><div><h2 id="alerts-title">Лента тревог</h2><span>{alertsState === "ready" ? `${alerts.length} ${alerts.length === 1 ? "событие" : "событий"}` : ""}</span></div>
             <div className="alert-filter" role="group" aria-label="Фильтр тревог"><button type="button" className={!showResolved ? "filter-active" : ""} aria-pressed={!showResolved} onClick={() => setShowResolved(false)}>Активные</button><button type="button" className={showResolved ? "filter-active" : ""} aria-pressed={showResolved} onClick={() => setShowResolved(true)}>Все</button></div>
           </div>
