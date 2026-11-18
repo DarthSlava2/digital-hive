@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from math import cos, isfinite, radians, sqrt
 from typing import Literal, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Query
@@ -11,7 +12,7 @@ from .analytics.alerts import evaluate
 from .analytics.happiness import happiness_index
 from .db import get_session, init_db
 from .llm import LLMConfigurationError, LLMProviderError, generate_advice
-from .models import Alert, Apiary, ApiaryCreate, Hive, HiveCreate, JournalEntry, JournalEntryCreate, Reading, ReadingIn, Task, TaskCreate
+from .models import Alert, Apiary, ApiaryCreate, Hive, HiveCreate, JournalEntry, JournalEntryCreate, PesticideField, Reading, ReadingIn, Task, TaskCreate
 from .weather import WeatherProviderError, get_weather
 
 
@@ -31,6 +32,92 @@ def _utc(dt: datetime) -> datetime:
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
 
+PESTICIDE_RADIUS_M = 3000.0
+EARTH_RADIUS_M = 6_371_000.0
+
+
+def _valid_coordinate(lat: object, lon: object) -> bool:
+    return (
+        isinstance(lat, (int, float))
+        and isinstance(lon, (int, float))
+        and isfinite(lat)
+        and isfinite(lon)
+        and -90 <= lat <= 90
+        and -180 <= lon <= 180
+    )
+
+
+def _polygon_points(field: PesticideField) -> list[tuple[float, float]] | None:
+    if not isinstance(field.polygon, list) or len(field.polygon) < 3:
+        return None
+    points: list[tuple[float, float]] = []
+    for point in field.polygon:
+        if not isinstance(point, (list, tuple)) or len(point) != 2:
+            return None
+        lat, lon = point
+        if not _valid_coordinate(lat, lon):
+            return None
+        points.append((float(lat), float(lon)))
+    return points
+
+
+def _valid_field(field: PesticideField) -> bool:
+    return (
+        isinstance(field.hazard_class, int)
+        and 1 <= field.hazard_class <= 4
+        and _utc(field.treated_at) <= _utc(field.safe_after)
+    )
+
+
+def _distance_meters(lat: float, lon: float, polygon: list[tuple[float, float]]) -> float:
+    """Return the shortest surface distance from a coordinate to a polygon."""
+    scale_lat = radians(lat)
+    cos_lat = max(cos(scale_lat), 0.01)
+
+    def project(point: tuple[float, float]) -> tuple[float, float]:
+        return (radians(point[1] - lon) * EARTH_RADIUS_M * cos_lat, radians(point[0] - lat) * EARTH_RADIUS_M)
+
+    projected = [project(point) for point in polygon]
+    inside = False
+    for index, (x1, y1) in enumerate(projected):
+        x2, y2 = projected[(index + 1) % len(projected)]
+        if (y1 > 0) != (y2 > 0) and 0 < (x2 - x1) * (-y1) / (y2 - y1) + x1:
+            inside = not inside
+    if inside:
+        return 0.0
+
+    nearest = float("inf")
+    for index, start in enumerate(projected):
+        end = projected[(index + 1) % len(projected)]
+        dx, dy = end[0] - start[0], end[1] - start[1]
+        length_squared = dx * dx + dy * dy
+        position = ((-start[0] * dx - start[1] * dy) / length_squared) if length_squared else 0
+        position = max(0.0, min(1.0, position))
+        nearest = min(nearest, sqrt((start[0] + position * dx) ** 2 + (start[1] + position * dy) ** 2))
+    return nearest
+
+
+def _pesticide_payload(field: PesticideField, *, distance_m: float | None = None, now: datetime | None = None) -> dict:
+    now = now or datetime.now(timezone.utc)
+    treated_at = _utc(field.treated_at)
+    safe_after = _utc(field.safe_after)
+    payload = {
+        "id": field.id,
+        "name": field.name,
+        "owner": field.owner,
+        "chemical": field.chemical,
+        "hazard_class": field.hazard_class,
+        "polygon": field.polygon,
+        "treated_at": treated_at,
+        "safe_after": safe_after,
+        "is_active": safe_after > now,
+    }
+    if distance_m is not None:
+        payload["distance_m"] = round(distance_m, 1)
+        payload["risk_level"] = "critical" if field.hazard_class == 1 else "warning" if field.hazard_class <= 3 else "info"
+    return payload
+
+
 @app.get("/api/health")
 def health():
     return {"status": "ok"}
@@ -39,6 +126,42 @@ def health():
 @app.get("/api/apiaries", response_model=list[Apiary])
 def list_apiaries(s: Session = SessionDep):
     return s.exec(select(Apiary)).all()
+
+
+@app.get("/api/pesticides")
+def list_pesticides(s: Session = SessionDep):
+    now = datetime.now(timezone.utc)
+    return [_pesticide_payload(field, now=now) for field in s.exec(select(PesticideField).order_by(PesticideField.id)).all()]
+
+
+@app.get("/api/apiaries/{apiary_id}/risks")
+def apiary_pesticide_risks(apiary_id: int, s: Session = SessionDep):
+    apiary = s.get(Apiary, apiary_id)
+    if not apiary:
+        raise HTTPException(404, "apiary not found")
+    if not _valid_coordinate(apiary.lat, apiary.lon):
+        raise HTTPException(422, "apiary coordinates are invalid")
+
+    now = datetime.now(timezone.utc)
+    fields = []
+    for field in s.exec(select(PesticideField).order_by(PesticideField.id)).all():
+        if not _valid_field(field):
+            continue
+        polygon = _polygon_points(field)
+        if polygon is None:
+            continue
+        distance_m = _distance_meters(apiary.lat, apiary.lon, polygon)
+        if distance_m <= PESTICIDE_RADIUS_M:
+            fields.append(_pesticide_payload(field, distance_m=distance_m, now=now))
+    warnings = [field for field in fields if field["is_active"]]
+    return {
+        "apiary_id": apiary_id,
+        "apiary_name": apiary.name,
+        "coordinates": {"lat": apiary.lat, "lon": apiary.lon},
+        "radius_m": PESTICIDE_RADIUS_M,
+        "fields": fields,
+        "warnings": warnings,
+    }
 
 
 @app.get("/api/apiaries/{apiary_id}/weather")

@@ -8,6 +8,15 @@ type Weather = {
   current: { time: string; temperature_2m: number; relative_humidity_2m: number; apparent_temperature: number; is_day: number; precipitation: number; weather_code: number; wind_speed_10m: number; wind_direction_10m: number };
   daily: { date: string; weather_code: number; temperature_2m_max: number; temperature_2m_min: number; precipitation_probability_max: number }[];
 };
+type PesticideField = {
+  id: number; name: string; owner: string; chemical: string; hazard_class: number;
+  polygon: number[][]; treated_at: string; safe_after: string; distance_m: number;
+  is_active: boolean; risk_level: "critical" | "warning" | "info";
+};
+type PesticideRisks = {
+  apiary_id: number; apiary_name: string; coordinates: { lat: number; lon: number };
+  radius_m: number; fields: PesticideField[]; warnings: PesticideField[];
+};
 
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/$/, "");
 const weatherLabels: Record<number, string> = { 0: "Ясно", 1: "Преимущественно ясно", 2: "Переменная облачность", 3: "Пасмурно", 45: "Туман", 48: "Изморозь", 51: "Лёгкая морось", 53: "Морось", 55: "Сильная морось", 61: "Небольшой дождь", 63: "Дождь", 65: "Сильный дождь", 71: "Небольшой снег", 73: "Снег", 75: "Сильный снег", 80: "Ливень", 81: "Сильный ливень", 82: "Очень сильный ливень", 95: "Гроза", 96: "Гроза с градом", 99: "Сильная гроза с градом" };
@@ -20,20 +29,49 @@ async function request<T>(path: string): Promise<T> {
 
 function weatherDescription(code: number) { return weatherLabels[code] ?? "Переменная погода"; }
 
+function projectPoint(point: number[], center: { lat: number; lon: number }) {
+  const x = (point[1] - center.lon) * Math.max(Math.cos(center.lat * Math.PI / 180), 0.01) * 111_320;
+  const y = (center.lat - point[0]) * 111_320;
+  return { x, y };
+}
+
+function fieldPath(field: PesticideField, center: { lat: number; lon: number }) {
+  const points = field.polygon.map((point) => projectPoint(point, center));
+  const extent = 3_450;
+  return points.map((point, index) => {
+    const x = 50 + point.x / extent * 50;
+    const y = 50 + point.y / extent * 50;
+    return `${index ? "L" : "M"}${x},${y}`;
+  }).join(" ") + " Z";
+}
+
+function formatDate(value: string) {
+  return new Intl.DateTimeFormat("ru-RU", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+}
+
 export default function RisksPage() {
   const [apiaries, setApiaries] = useState<Apiary[]>([]);
   const [apiaryId, setApiaryId] = useState("");
   const [weather, setWeather] = useState<Weather | null>(null);
+  const [risks, setRisks] = useState<PesticideRisks | null>(null);
+  const [riskError, setRiskError] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   const loadWeather = useCallback(async (id: string) => {
-    if (!id) { setWeather(null); setLoading(false); return; }
+    if (!id) { setWeather(null); setRisks(null); setLoading(false); return; }
     setLoading(true);
     setError("");
-    try { setWeather(await request<Weather>(`/api/apiaries/${id}/weather`)); }
-    catch { setWeather(null); setError("Не удалось загрузить погоду. Проверьте соединение с API и повторите попытку."); }
-    finally { setLoading(false); }
+    setRiskError("");
+    const [weatherResult, riskResult] = await Promise.allSettled([
+      request<Weather>(`/api/apiaries/${id}/weather`),
+      request<PesticideRisks>(`/api/apiaries/${id}/risks`),
+    ]);
+    if (weatherResult.status === "fulfilled") setWeather(weatherResult.value);
+    else { setWeather(null); setError("Не удалось загрузить погоду. Проверьте соединение с API и повторите попытку."); }
+    if (riskResult.status === "fulfilled") setRisks(riskResult.value);
+    else { setRisks(null); setRiskError("Не удалось загрузить данные об обработках."); }
+    setLoading(false);
   }, []);
 
   useEffect(() => {
@@ -54,7 +92,7 @@ export default function RisksPage() {
 
   return <div className="workspace risks-workspace">
     <header className="page-heading">
-      <div><p className="eyebrow">ПАСЕКА / ВНЕШНИЕ УСЛОВИЯ</p><h1>Погода</h1></div>
+      <div><p className="eyebrow">ПАСЕКА / ВНЕШНИЕ УСЛОВИЯ</p><h1>Погода и обработки</h1></div>
       <button className="refresh-button" type="button" onClick={() => void loadWeather(apiaryId)} disabled={loading || !apiaryId}><span aria-hidden="true">↻</span>Обновить</button>
     </header>
 
@@ -67,8 +105,33 @@ export default function RisksPage() {
 
     {error && <div className="notice notice-error" role="alert"><div>{error}</div><button type="button" onClick={() => void loadWeather(apiaryId)}>Повторить</button></div>}
     {loading && <section className="empty-state" aria-live="polite"><span className="loading-mark" /><p>Загружаем прогноз…</p></section>}
+    {riskError && <div className="notice notice-error" role="alert">{riskError}</div>}
     {!loading && !error && !apiaries.length && <section className="empty-state"><h2>Пока нет пасек</h2><p>Добавьте пасеку с координатами, чтобы получить прогноз погоды.</p></section>}
-    {!loading && !error && current && weather && <>
+    {!loading && !riskError && risks && <section className="pesticide-section" aria-labelledby="pesticide-title">
+      <div className="section-heading"><div><p className="section-kicker">ВНЕШНИЕ РИСКИ</p><h2 id="pesticide-title">Обработки рядом с пасекой</h2></div><span>Радиус {risks.radius_m / 1000} км</span></div>
+      {risks.warnings.length > 0 && <div className="pesticide-alert" role="alert"><strong>Обработка в радиусе 3 км</strong><span>{risks.warnings.length} участок{risks.warnings.length === 1 ? "" : risks.warnings.length < 5 ? "а" : "ов"} с неистёкшим сроком ожидания. Размещение пасеки может быть небезопасно до указанной даты.</span></div>}
+      <div className="pesticide-map-layout">
+        <div className="pesticide-map" role="img" aria-label={`Геосхема участков в радиусе 3 км от пасеки ${risks.apiary_name}`}>
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+            <circle className="pesticide-radius" cx="50" cy="50" r="43.5" />
+            {risks.fields.map((field) => <path key={field.id} className={`pesticide-polygon pesticide-${field.risk_level}${field.is_active ? " pesticide-active" : ""}`} d={fieldPath(field, risks.coordinates)} />)}
+          </svg>
+          <span className="pesticide-apiary-marker" aria-hidden="true">П</span>
+          {risks.fields.map((field) => <span key={field.id} className="pesticide-map-label" style={{ left: `${50 + (projectPoint(field.polygon[0], risks.coordinates).x / 3450) * 50}%`, top: `${50 + (projectPoint(field.polygon[0], risks.coordinates).y / 3450) * 50}%` }}>{field.name}</span>)}
+          <span className="pesticide-map-scale">3 км</span>
+        </div>
+        <div className="pesticide-list">
+          {risks.fields.length ? risks.fields.map((field) => <article className="pesticide-field" key={field.id}>
+            <div className="pesticide-field-heading"><strong>{field.name}</strong><span className={`hazard-badge hazard-${field.risk_level}`}>Класс {field.hazard_class}</span></div>
+            <p>{field.chemical} · {field.owner}</p>
+            <dl><div><dt>Расстояние</dt><dd>{field.distance_m < 1000 ? `${Math.round(field.distance_m)} м` : `${(field.distance_m / 1000).toFixed(1)} км`}</dd></div><div><dt>Обработано</dt><dd>{formatDate(field.treated_at)}</dd></div><div><dt>Безопасно после</dt><dd>{formatDate(field.safe_after)}</dd></div></dl>
+            {field.is_active && <strong className="pesticide-active-note">Срок ожидания не истёк</strong>}
+          </article>) : <div className="pesticide-empty">В базе пока нет участков с зарегистрированными обработками в радиусе 3 км.</div>}
+        </div>
+      </div>
+      <p className="pesticide-map-note">Схема построена по координатам участков и пасеки; картографическая подложка не используется.</p>
+    </section>}
+    {!loading && current && weather && <>
       <section className="weather-current" aria-labelledby="weather-title">
         <div className="weather-current-main"><p className="section-kicker">СЕЙЧАС · {weather.apiary_name}</p><h2 id="weather-title">{current.temperature_2m}°</h2><p>{weatherDescription(current.weather_code)}</p></div>
         <div className="weather-details">
