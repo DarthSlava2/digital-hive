@@ -11,7 +11,7 @@ from .analytics.alerts import evaluate
 from .analytics.happiness import happiness_index
 from .db import get_session, init_db
 from .llm import LLMConfigurationError, LLMProviderError, generate_advice
-from .models import Alert, Apiary, ApiaryCreate, Hive, HiveCreate, Reading, ReadingIn
+from .models import Alert, Apiary, ApiaryCreate, Hive, HiveCreate, JournalEntry, JournalEntryCreate, Reading, ReadingIn, Task, TaskCreate
 
 
 @asynccontextmanager
@@ -161,6 +161,74 @@ def advise_alert(alert_id: int, s: Session = SessionDep):
     s.commit()
     s.refresh(alert)
     return alert
+
+
+@app.get("/api/tasks", response_model=list[Task])
+def list_tasks(
+    hive_id: Optional[int] = None,
+    from_: Optional[datetime] = Query(None, alias="from"),
+    to: Optional[datetime] = None,
+    s: Session = SessionDep,
+):
+    query = select(Task)
+    if hive_id is not None:
+        query = query.where(Task.hive_id == hive_id)
+    if from_ is not None:
+        query = query.where(Task.due_at >= _utc(from_))
+    if to is not None:
+        query = query.where(Task.due_at < _utc(to))
+    return s.exec(query.order_by(Task.due_at, Task.id)).all()
+
+
+@app.post("/api/tasks", response_model=Task, status_code=201)
+def create_task(data: TaskCreate, s: Session = SessionDep):
+    if not s.get(Hive, data.hive_id):
+        raise HTTPException(404, "hive not found")
+    task = Task.model_validate(data, update={"due_at": _utc(data.due_at), "remind_at": _utc(data.remind_at) if data.remind_at else None})
+    s.add(task)
+    s.commit()
+    s.refresh(task)
+    return task
+
+
+@app.post("/api/tasks/{task_id}/complete", response_model=Task)
+def complete_task(task_id: int, s: Session = SessionDep):
+    task = s.get(Task, task_id)
+    if not task:
+        raise HTTPException(404, "task not found")
+    task.done = True
+    s.add(task)
+    s.commit()
+    s.refresh(task)
+    return task
+
+
+@app.get("/api/journal", response_model=list[JournalEntry])
+def list_journal(
+    hive_id: Optional[int] = None,
+    from_: Optional[datetime] = Query(None, alias="from"),
+    to: Optional[datetime] = None,
+    s: Session = SessionDep,
+):
+    query = select(JournalEntry)
+    if hive_id is not None:
+        query = query.where(JournalEntry.hive_id == hive_id)
+    if from_ is not None:
+        query = query.where(JournalEntry.ts >= _utc(from_))
+    if to is not None:
+        query = query.where(JournalEntry.ts < _utc(to))
+    return s.exec(query.order_by(JournalEntry.ts.desc(), JournalEntry.id.desc())).all()
+
+
+@app.post("/api/journal", response_model=JournalEntry, status_code=201)
+def create_journal_entry(data: JournalEntryCreate, s: Session = SessionDep):
+    if not s.get(Hive, data.hive_id):
+        raise HTTPException(404, "hive not found")
+    entry = JournalEntry.model_validate(data, update={"ts": _utc(data.ts) if data.ts else datetime.now(timezone.utc)})
+    s.add(entry)
+    s.commit()
+    s.refresh(entry)
+    return entry
 
 
 NUMERIC = ["temp_in", "temp_out", "humidity", "co2_ppm", "sound_db", "sound_freq_hz", "tilt_deg"]

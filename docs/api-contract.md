@@ -18,6 +18,11 @@
 | GET | `/api/alerts?hive_id=&resolved=` | список тревог от новых к старым; фильтры по улью и состоянию решения |
 | POST | `/api/alerts/{id}/resolve` | отметить тревогу решённой; 404, если тревога не найдена |
 | POST | `/api/alerts/{id}/advice` | получить информационный совет LLM и сохранить в `advice`; 404 если тревога не найдена, 503 если конфигурация LLM отсутствует, 502 если провайдер недоступен или вернул некорректный JSON |
+| GET | `/api/tasks?hive_id=&from=&to=` | список задач по сроку; `from` включительно, `to` исключительно; сортировка по сроку |
+| POST | `/api/tasks` | создать задачу: `hive_id`, `title`, `due_at`, опционально `remind_at`, `assignee`; 404 если улей не найден |
+| POST | `/api/tasks/{id}/complete` | отметить задачу выполненной; 404 если задача не найдена |
+| GET | `/api/journal?hive_id=&from=&to=` | записи журнала от новых к старым; диапазон времени необязательный, `to` исключительно |
+| POST | `/api/journal` | создать запись: `hive_id`, `kind` (`inspection\|feeding\|treatment\|auto\|note`), `text`, опционально `ts`, `data`, `author`; 404 если улей не найден |
 
 `POST /api/alerts/{id}/advice` использует OpenAI-совместимый `POST {LLM_BASE_URL}/chat/completions`.
 Конфигурация берётся только из переменных окружения `LLM_API_KEY`, `LLM_BASE_URL` и `LLM_MODEL`.
@@ -37,7 +42,6 @@
 | Метод | Путь | Этап |
 |---|---|---|
 | POST | endpoint приёма аудио и FFT-анализа (путь/схема TBD) | 2.3, после согласования контракта |
-| GET/POST | `/api/journal`, `/api/tasks` | 3.5–3.6 |
 | GET | `/api/pesticides`, `/api/apiaries/{id}/risks` | 4 |
 | POST | `/api/voice` (multipart audio) → JournalEntry | 5 |
 | GET/POST | `/api/rentals/listings`, `/api/rentals/orders` | 6 |

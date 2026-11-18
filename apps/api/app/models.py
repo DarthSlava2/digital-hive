@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Literal, Optional
 
 from sqlalchemy import JSON, Column
 from sqlmodel import Field, SQLModel
@@ -71,6 +71,15 @@ class JournalEntry(SQLModel, table=True):
     author: str = "system"
 
 
+class JournalEntryCreate(SQLModel):
+    hive_id: int
+    ts: Optional[datetime] = None
+    kind: Literal["inspection", "feeding", "treatment", "auto", "note"]
+    text: str = Field(min_length=1, max_length=4000)
+    data: dict = Field(default_factory=dict)
+    author: str = Field(default="Пасечник", max_length=120)
+
+
 class Task(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     hive_id: int = Field(foreign_key="hive.id", index=True)
@@ -79,6 +88,14 @@ class Task(SQLModel, table=True):
     remind_at: Optional[datetime] = None
     assignee: Optional[str] = None
     done: bool = False
+
+
+class TaskCreate(SQLModel):
+    hive_id: int
+    title: str = Field(min_length=1, max_length=200)
+    due_at: datetime
+    remind_at: Optional[datetime] = None
+    assignee: Optional[str] = None
 
 
 class PesticideField(SQLModel, table=True):

@@ -26,7 +26,7 @@ export function Sidebar() {
       <div className="nav-caption">ПАСЕКА</div>
       <nav className="navigation" aria-label="Основная навигация">
         {navigation.map((item) => {
-          const active = pathname === item.href;
+          const active = pathname === item.href || (item.href !== "/" && pathname.startsWith(`${item.href}/`));
           return (
             <Link
               className={`nav-link${active ? " nav-link-active" : ""}`}

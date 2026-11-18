@@ -9,7 +9,13 @@ type Reading = {
   weight_kg: number; sound_db: number; sound_freq_hz: number; tilt_deg: number; lid_open: boolean;
 };
 type Summary = { hive_id: number; index: number; status: "ok" | "warn" | "critical"; latest: Reading };
+type AlertItem = {
+  id: number; hive_id: number; ts: string; kind: string; severity: "info" | "warn" | "critical";
+  message: string; advice: string | null; resolved: boolean;
+};
+type HistoryPoint = Reading & { count?: number };
 type LoadState = "loading" | "ready" | "empty" | "error";
+type Period = "24h" | "7d" | "30d";
 
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/$/, "");
 
@@ -30,6 +36,70 @@ function freshness(value: string) {
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return `${hours} ч. назад`;
   return `${Math.floor(hours / 24)} дн. назад`;
+}
+
+const periodOptions: { id: Period; label: string; hours: number; bucket: "hour" | "day" }[] = [
+  { id: "24h", label: "24 часа", hours: 24, bucket: "hour" },
+  { id: "7d", label: "7 дней", hours: 24 * 7, bucket: "hour" },
+  { id: "30d", label: "30 дней", hours: 24 * 30, bucket: "day" },
+];
+
+const chartMetrics = [
+  { key: "temp_in", label: "Температура", unit: "°C", color: "#e65c35" },
+  { key: "humidity", label: "Влажность", unit: "%", color: "#3888a6" },
+  { key: "weight_kg", label: "Масса", unit: "кг", color: "#64874f" },
+  { key: "co2_ppm", label: "CO₂", unit: "ppm", color: "#ae7d24" },
+] as const;
+
+const alertKindLabels: Record<string, string> = {
+  overheat: "Перегрев", humidity: "Влажность", co2: "Уровень CO₂", swarm: "Возможное роение",
+  stress: "Стресс пчёл", lid_open: "Открыта крышка", fall: "Наклон или падение", weight_drop: "Снижение массы", pesticide: "Риск пестицидов",
+};
+
+function HistoryChart({ points, metric, period }: {
+  points: HistoryPoint[];
+  metric: (typeof chartMetrics)[number];
+  period: Period;
+}) {
+  const values = points.map((point) => point[metric.key]);
+  const minValue = Math.min(...values);
+  const maxValue = Math.max(...values);
+  const span = maxValue - minValue || Math.max(Math.abs(maxValue) * 0.08, 1);
+  const coordinates = values.map((value, index) => ({
+    x: 12 + (index / Math.max(values.length - 1, 1)) * 376,
+    y: 94 - ((value - minValue) / span) * 76,
+  }));
+  const path = coordinates.map((point, index) => `${index ? "L" : "M"}${point.x},${point.y}`).join(" ");
+  const dateLabel = (point: HistoryPoint) => new Intl.DateTimeFormat("ru-RU", period === "24h"
+    ? { hour: "2-digit", minute: "2-digit" }
+    : { day: "numeric", month: "short" }).format(new Date(point.ts));
+  const first = points[0];
+  const last = points[points.length - 1];
+
+  return <article className="chart-panel">
+    <div className="chart-title"><h3>{metric.label}</h3><span>{values[values.length - 1]} {metric.unit}</span></div>
+    <svg className="history-chart" viewBox="0 0 400 112" role="img" aria-label={`${metric.label}: от ${minValue} до ${maxValue} ${metric.unit}`}>
+      {[18, 56, 94].map((y) => <line key={y} x1="12" x2="388" y1={y} y2={y} className="chart-gridline" />)}
+      <path d={path} fill="none" stroke={metric.color} strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" />
+      {coordinates.length === 1 && <circle cx={coordinates[0].x} cy={coordinates[0].y} r="4" fill={metric.color} />}
+    </svg>
+    <div className="chart-axis"><span>{first ? dateLabel(first) : ""}</span><span>{last ? dateLabel(last) : ""}</span></div>
+    <div className="chart-range"><span>Мин. <strong>{minValue} {metric.unit}</strong></span><span>Макс. <strong>{maxValue} {metric.unit}</strong></span></div>
+  </article>;
+}
+
+function StateChart({ points }: { points: HistoryPoint[] }) {
+  const count = points.filter((point) => point.lid_open || point.tilt_deg > 15 || point.sound_db > 65).length;
+  return <article className="state-chart-panel">
+    <div className="chart-title"><h3>Состояние улья</h3><span>{count} измерений с отклонениями</span></div>
+    <div className="state-bars" role="img" aria-label={`Состояние по ${points.length} измерениям`}>
+      {points.map((point, index) => {
+        const alert = point.lid_open || point.tilt_deg > 15 || point.sound_db > 65;
+        return <span key={`${point.ts}-${index}`} className={alert ? "state-bar state-bar-alert" : "state-bar"} title={`${formatDate(point.ts)}: ${alert ? "есть отклонение" : "без критичных отклонений"}`} />;
+      })}
+    </div>
+    <div className="state-legend"><span><i />Без критичных отклонений</span><span><i />Требует проверки</span></div>
+  </article>;
 }
 
 function Gauge({ value }: { value: number | null }) {
@@ -54,6 +124,14 @@ export default function Home() {
   const [hiveId, setHiveId] = useState("");
   const [summary, setSummary] = useState<Summary | null>(null);
   const [latest, setLatest] = useState<Reading | null>(null);
+  const [period, setPeriod] = useState<Period>("24h");
+  const [history, setHistory] = useState<HistoryPoint[]>([]);
+  const [historyState, setHistoryState] = useState<"loading" | "ready" | "empty" | "error">("loading");
+  const [alerts, setAlerts] = useState<AlertItem[]>([]);
+  const [alertsState, setAlertsState] = useState<"loading" | "ready" | "error">("loading");
+  const [showResolved, setShowResolved] = useState(false);
+  const [alertAction, setAlertAction] = useState<number | null>(null);
+  const [alertError, setAlertError] = useState("");
   const [state, setState] = useState<LoadState>("loading");
   const [error, setError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
@@ -105,6 +183,51 @@ export default function Home() {
   useEffect(() => { void load("", ""); }, []);
 
   useEffect(() => { selection.current = { apiaryId, hiveId }; }, [apiaryId, hiveId]);
+
+  useEffect(() => {
+    if (!hiveId || state !== "ready") return;
+    const selectedPeriod = periodOptions.find((item) => item.id === period)!;
+    const end = new Date();
+    const start = new Date(end.getTime() - selectedPeriod.hours * 60 * 60 * 1000);
+    const params = new URLSearchParams({ from: start.toISOString(), to: end.toISOString(), bucket: selectedPeriod.bucket });
+    let cancelled = false;
+    setHistoryState("loading");
+    getJson<HistoryPoint[]>(`/api/hives/${hiveId}/readings?${params}`)
+      .then((data) => {
+        if (cancelled) return;
+        setHistory(data);
+        setHistoryState(data.length ? "ready" : "empty");
+      })
+      .catch(() => { if (!cancelled) setHistoryState("error"); });
+    return () => { cancelled = true; };
+  }, [hiveId, period, state]);
+
+  useEffect(() => {
+    if (!hiveId || state !== "ready") return;
+    let cancelled = false;
+    setAlertsState("loading");
+    const params = new URLSearchParams({ hive_id: hiveId });
+    if (!showResolved) params.set("resolved", "false");
+    getJson<AlertItem[]>(`/api/alerts?${params}`)
+      .then((data) => { if (!cancelled) { setAlerts(data); setAlertsState("ready"); } })
+      .catch(() => { if (!cancelled) setAlertsState("error"); });
+    return () => { cancelled = true; };
+  }, [hiveId, showResolved, state]);
+
+  async function alertRequest(alertId: number, action: "resolve" | "advice") {
+    setAlertAction(alertId);
+    setAlertError("");
+    try {
+      const response = await fetch(`${API_BASE}/api/alerts/${alertId}/${action}`, { method: "POST", cache: "no-store" });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const updated = await response.json() as AlertItem;
+      setAlerts((current) => showResolved || !updated.resolved ? current.map((alert) => alert.id === alertId ? updated : alert) : current.filter((alert) => alert.id !== alertId));
+    } catch (cause) {
+      setAlertError(cause instanceof Error ? `Не удалось выполнить действие (${cause.message}).` : "Не удалось выполнить действие.");
+    } finally {
+      setAlertAction(null);
+    }
+  }
 
   const activeHive = useMemo(() => hives.find((hive) => String(hive.id) === hiveId), [hives, hiveId]);
   const reading = latest ?? summary?.latest ?? null;
@@ -159,9 +282,36 @@ export default function Home() {
           {metrics.map((metric) => <article className="metric" key={metric.label}><span className="metric-label">{metric.label}</span><strong>{metric.value}</strong><span className="metric-detail">{metric.detail}</span></article>)}
         </div></section>}
 
-        <section className="events-section" aria-labelledby="events-title"><div className="section-heading"><h2 id="events-title">События и состояние</h2><span>По данным API</span></div>
+        <section className="analytics-section" aria-labelledby="analytics-title">
+          <div className="section-heading analytics-heading"><div><h2 id="analytics-title">Аналитика телеметрии</h2><p>Динамика показателей и состояние улья</p></div>
+            <div className="period-control" role="group" aria-label="Период аналитики">{periodOptions.map((option) => <button key={option.id} type="button" className={period === option.id ? "period-active" : ""} aria-pressed={period === option.id} onClick={() => setPeriod(option.id)}>{option.label}</button>)}</div>
+          </div>
+          {historyState === "loading" && <p className="analytics-message" aria-live="polite">Загружаем историю показаний…</p>}
+          {historyState === "error" && <p className="analytics-message analytics-error" role="status">Не удалось загрузить историю телеметрии.</p>}
+          {historyState === "empty" && <p className="analytics-message">За выбранный период показаний нет.</p>}
+          {historyState === "ready" && <><div className="chart-grid">{chartMetrics.map((metric) => <HistoryChart key={metric.key} points={history} metric={metric} period={period} />)}</div><StateChart points={history} /></>}
+        </section>
+
+        <section className="events-section" aria-labelledby="events-title"><div className="section-heading"><h2 id="events-title">Текущая оценка</h2><span>По данным API</span></div>
           {summary ? <div className="event-row"><span className={`event-mark event-${summary.status}`} aria-hidden="true">{summary.status === "ok" ? "✓" : "!"}</span><div><strong>{statusLabel}</strong><p>{summary.status === "ok" ? "API не сообщает об отклонениях по текущей оценке." : "Текущая оценка API указывает на отклонения. Проверьте показатели улья."}</p></div><time dateTime={reading?.ts}>{reading ? formatDate(reading.ts) : ""}</time></div>
             : <p className="event-unavailable">Сводная оценка пока недоступна. Ниже показано последнее чтение без интерпретации состояния.</p>}
+        </section>
+
+        <section className="alerts-section" aria-labelledby="alerts-title">
+          <div className="section-heading alerts-heading"><div><h2 id="alerts-title">Лента тревог</h2><span>{alertsState === "ready" ? `${alerts.length} ${alerts.length === 1 ? "событие" : "событий"}` : ""}</span></div>
+            <div className="alert-filter" role="group" aria-label="Фильтр тревог"><button type="button" className={!showResolved ? "filter-active" : ""} aria-pressed={!showResolved} onClick={() => setShowResolved(false)}>Активные</button><button type="button" className={showResolved ? "filter-active" : ""} aria-pressed={showResolved} onClick={() => setShowResolved(true)}>Все</button></div>
+          </div>
+          {alertError && <p className="alert-action-error" role="alert">{alertError}</p>}
+          {alertsState === "loading" && <p className="analytics-message" aria-live="polite">Загружаем тревоги…</p>}
+          {alertsState === "error" && <p className="analytics-message analytics-error" role="status">Не удалось загрузить ленту тревог.</p>}
+          {alertsState === "ready" && alerts.length === 0 && <p className="analytics-message">{showResolved ? "Для этого улья тревог пока нет." : "Активных тревог нет."}</p>}
+          {alertsState === "ready" && alerts.length > 0 && <div className="alert-list">{alerts.map((alert) => <article key={alert.id} className={`alert-item alert-${alert.severity}${alert.resolved ? " alert-resolved" : ""}`}>
+            <span className="alert-severity-mark" aria-hidden="true">{alert.severity === "critical" ? "!" : alert.severity === "warn" ? "•" : "i"}</span>
+            <div className="alert-content"><div className="alert-meta"><strong>{alertKindLabels[alert.kind] ?? alert.kind}</strong><span className={`severity-label severity-${alert.severity}`}>{alert.severity === "critical" ? "Критично" : alert.severity === "warn" ? "Предупреждение" : "Информация"}</span>{alert.resolved && <span className="resolved-label">Решено</span>}</div>
+              <p>{alert.message}</p>{alert.advice && <p className="alert-advice"><strong>Совет:</strong> {alert.advice}</p>}<time dateTime={alert.ts}>{formatDate(alert.ts)}</time>
+            </div>
+            {!alert.resolved && <div className="alert-actions"><button type="button" className="advice-button" disabled={alertAction !== null} onClick={() => void alertRequest(alert.id, "advice")}>{alertAction === alert.id ? "Запрос…" : alert.advice ? "Обновить совет" : "Получить совет"}</button><button type="button" className="resolve-button" disabled={alertAction !== null} onClick={() => void alertRequest(alert.id, "resolve")}>Решено</button></div>}
+          </article>)}</div>}
         </section>
       </>}
     </div>
