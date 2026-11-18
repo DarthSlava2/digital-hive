@@ -14,6 +14,7 @@ const navigation = [
   { label: "Объявления", href: "/rentals", icon: "⌂" },
   { label: "Мои аренды", href: "/rentals#renter-cabinet", icon: "▤" },
   { label: "Этикетки", href: "/label", icon: "▤" },
+  { label: "ВСД Меркурий", href: "/mercury", icon: "▤" },
 ];
 
 export function Sidebar() {

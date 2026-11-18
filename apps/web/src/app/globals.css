@@ -516,6 +516,31 @@ button:disabled { cursor: wait; opacity: .65; }
 .empty-icon { color: #93a18f; font-size: 27px; }.loading-mark { width: 22px; height: 22px; border: 2px solid #e2e9e0; border-top-color: var(--brand); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
+.mercury-workspace { max-width: 1120px; }
+.mercury-disclaimer { display: grid; gap: 5px; margin: 24px 0; border-left: 4px solid #c34b2c; background: #fff2ed; padding: 14px 17px; color: #653528; font-size: 12px; line-height: 1.55; }
+.mercury-disclaimer strong { font-size: 13px; }
+.mercury-section { margin-top: 22px; border-top: 1px solid var(--line); padding-top: 20px; }
+.mercury-section-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+.mercury-section-heading h2 { margin: 0; font-size: 16px; font-weight: 650; }
+.mercury-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 15px 18px; }
+.mercury-form > label { display: grid; min-width: 0; gap: 6px; color: #59635b; font-size: 12px; font-weight: 600; }
+.mercury-form input, .mercury-form select, .mercury-form textarea { width: 100%; min-width: 0; min-height: 39px; border: 1px solid #dfe4df; border-radius: 4px; background: white; padding: 9px 10px; color: var(--ink); font: inherit; font-weight: 400; }
+.mercury-form textarea { resize: vertical; }
+.mercury-form input:focus, .mercury-form select:focus, .mercury-form textarea:focus { outline: 2px solid #ffb397; outline-offset: 1px; }
+.mercury-wide { grid-column: 1 / -1; }
+.mercury-form-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; }
+.mercury-form-actions button:disabled { cursor: not-allowed; opacity: .55; }
+.mercury-count { display: inline-grid; min-width: 24px; height: 24px; place-items: center; margin-left: 5px; border-radius: 12px; background: #f0f2ef; color: #667068; font-size: 11px; vertical-align: middle; }
+.mercury-list { border-top: 1px solid var(--line); }
+.mercury-document { display: flex; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid var(--line); padding: 15px 0; }
+.mercury-document > div { min-width: 0; }
+.mercury-document strong { font-size: 13px; }
+.mercury-document p { margin: 4px 0; color: #58615a; font-size: 12px; }
+.mercury-document small { color: var(--muted); font-size: 11px; }
+.mercury-document button { flex: 0 0 auto; }
+.mercury-empty { margin: 0; color: var(--muted); font-size: 12px; }
+@media (max-width: 600px) { .mercury-form { grid-template-columns: 1fr; } .mercury-wide, .mercury-form-actions { grid-column: auto; } .mercury-document { align-items: flex-start; flex-direction: column; } }
+
 @media (max-width: 760px) {
   .sidebar { inset: auto 0 0; width: auto; height: 62px; flex-direction: row; align-items: center; border-top: 1px solid var(--line); border-right: 0; padding: 0 8px; }
   .brand, .nav-caption, .sidebar-footer { display: none; }
