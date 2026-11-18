@@ -34,18 +34,30 @@ def _range_score(value: float, normal_low: float, normal_high: float, alert_low:
     return 0.0 if value >= alert_high else _clamp((alert_high - value) / (alert_high - normal_high))
 
 
+def _max_hourly_drop(readings: list[Reading]) -> float:
+    """Наибольшее падение веса (кг) внутри любого окна длиной ≤1 ч.
+
+    Ловит и резкий скачок между соседними точками, и постепенное падение
+    из нескольких мелких шагов. Падение до 0.5 кг/ч — норма (лётная активность),
+    далее линейно до 0 при 1 кг/ч (роение/кража).
+    """
+    points = sorted(readings, key=lambda reading: reading.ts)
+    worst = 0.0
+    start = 0
+    for i, current in enumerate(points):
+        while (current.ts - points[start].ts).total_seconds() > 3600:
+            start += 1
+        peak = max(p.weight_kg for p in points[start : i + 1])
+        worst = max(worst, peak - current.weight_kg)
+    return worst
+
+
 def happiness_index(latest: Reading, history: list[Reading]) -> dict:
     temp_score = _range_score(latest.temp_in, 33, 36, 30, 37)
     humidity_score = _range_score(latest.humidity, 50, 70, 40, 80)
     co2_score = 1.0 if latest.co2_ppm <= 8000 else _clamp((10000 - latest.co2_ppm) / 2000)
 
-    weight_score = 1.0
-    points = sorted([*history, latest], key=lambda reading: reading.ts)
-    for previous, current in zip(points, points[1:]):
-        elapsed = (current.ts - previous.ts).total_seconds()
-        if 0 < elapsed <= 3600 and previous.weight_kg - current.weight_kg > 1:
-            weight_score = 0.0
-            break
+    weight_score = _clamp((1.0 - _max_hourly_drop([*history, latest])) / 0.5)
 
     if 400 <= latest.sound_freq_hz <= 500 or latest.sound_db > 65:
         sound_score = 0.0
