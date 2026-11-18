@@ -5,3 +5,5 @@ numpy==2.3.3
 pytest
 httpx
 python-multipart
+reportlab
+pypdf

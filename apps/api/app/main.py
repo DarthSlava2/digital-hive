@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 import re
 import smtplib
 from math import cos, isfinite, radians, sqrt
@@ -7,8 +8,11 @@ import os
 import tempfile
 from pathlib import Path
 from typing import Literal, Optional
+from uuid import uuid4
+
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
+from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 from sqlmodel import Session, select
@@ -79,6 +83,39 @@ class RentalEmailCode(BaseModel):
     code: str = Field(min_length=6, max_length=6)
 
 
+class MercuryVSDRequest(BaseModel):
+    apiary_id: int = Field(gt=0)
+    recipient: str = Field(min_length=1, max_length=160)
+    batch_number: str = Field(min_length=1, max_length=80)
+    product_name: str = Field(min_length=1, max_length=120)
+    weight_kg: float = Field(gt=0, le=100000, allow_inf_nan=False)
+    production_date: str = Field(min_length=10, max_length=10)
+    expiry_date: str = Field(min_length=10, max_length=10)
+    examination_conclusion: str = Field(min_length=1, max_length=1000)
+
+    @field_validator("recipient", "batch_number", "product_name", "examination_conclusion", mode="before")
+    @classmethod
+    def strip_batch_text(cls, value: str) -> str:
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("production_date", "expiry_date")
+    @classmethod
+    def validate_iso_date(cls, value: str) -> str:
+        try:
+            datetime.strptime(value, "%Y-%m-%d")
+        except ValueError as exc:
+            raise ValueError("date must use YYYY-MM-DD") from exc
+        return value
+
+    @field_validator("expiry_date")
+    @classmethod
+    def expiry_not_before_production(cls, value: str, info) -> str:
+        production = info.data.get("production_date")
+        if production and value < production:
+            raise ValueError("expiry_date must not precede production_date")
+        return value
+
+
 def _listing_payload(listing: RentalListing) -> dict:
     return listing.model_dump()
 
@@ -96,6 +133,105 @@ def _moderator_required(x_moderator_token: str | None) -> None:
     expected = os.getenv("RENTAL_MODERATOR_TOKEN", "").strip()
     if not expected or x_moderator_token != expected:
         raise HTTPException(403, "moderator access required")
+
+
+MERCURY_DISCLAIMER = 'ДЕМОНСТРАЦИОННЫЙ ДОКУМЕНТ (заглушка ФГИС «Меркурий»). Не официальный ВСД.'
+_mercury_documents: dict[str, dict] = {}
+
+
+def _mercury_font_path() -> Path:
+    candidates = [
+        Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts" / "arial.ttf",
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        Path("/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf"),
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise HTTPException(500, "Unicode TrueType font is unavailable for PDF generation")
+
+
+def _mercury_pdf(document: dict) -> bytes:
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+    from reportlab.pdfgen import canvas
+    from reportlab.lib.utils import simpleSplit
+
+    font_name = "MercuryUnicode"
+    if font_name not in pdfmetrics.getRegisteredFontNames():
+        pdfmetrics.registerFont(TTFont(font_name, str(_mercury_font_path())))
+    buffer = BytesIO()
+    pdf = canvas.Canvas(buffer, pagesize=(595, 842))
+    pdf.setFont(font_name, 14)
+    pdf.drawString(42, 795, "Демонстрационный документ ФГИС «Меркурий»")
+    pdf.saveState()
+    pdf.translate(300, 420)
+    pdf.rotate(35)
+    pdf.setFillColorRGB(0.86, 0.72, 0.68)
+    pdf.setFont(font_name, 28)
+    pdf.drawCentredString(0, 0, "ДЕМО · НЕ ОФИЦИАЛЬНЫЙ ВСД")
+    pdf.restoreState()
+    pdf.setFont(font_name, 9)
+    y = 760
+    for label, value in document.items():
+        if label == "disclaimer":
+            continue
+        lines = simpleSplit(f"{label}: {value}", font_name, 9, 510)
+        if y - len(lines) * 14 < 125:
+            pdf.showPage()
+            pdf.setFont(font_name, 9)
+            y = 800
+        for line in lines:
+            pdf.drawString(42, y, line)
+            y -= 14
+        y -= 6
+    pdf.setFillColorRGB(0.65, 0.12, 0.08)
+    pdf.setFont(font_name, 10)
+    disclaimer_lines = simpleSplit(MERCURY_DISCLAIMER, font_name, 10, 510)
+    for index, line in enumerate(disclaimer_lines):
+        pdf.drawString(42, 82 - index * 13, line)
+    pdf.save()
+    return buffer.getvalue()
+
+
+@app.post("/api/fgis/mercury/vsd")
+def create_demo_mercury_vsd(data: MercuryVSDRequest, s: Session = SessionDep):
+    apiary = s.get(Apiary, data.apiary_id)
+    if not apiary:
+        raise HTTPException(404, "apiary not found")
+    document_id = str(uuid4())
+    document = {
+        "document_id": document_id,
+        "issued_at": datetime.now(timezone.utc).isoformat(),
+        "document_type": "DEMO_VSD",
+        "disclaimer": MERCURY_DISCLAIMER,
+        "apiary": {"id": apiary.id, "name": apiary.name, "region": apiary.region},
+        "batch": data.model_dump(),
+        **data.model_dump(),
+    }
+    _mercury_documents[document_id] = document
+    return document
+
+
+@app.get("/api/fgis/mercury/vsd/{document_id}/pdf")
+def download_demo_mercury_vsd(document_id: str):
+    document = _mercury_documents.get(document_id)
+    if not document:
+        raise HTTPException(404, "demo VSD not found in this API session")
+    content = _mercury_pdf({
+        "Номер документа": document["document_id"],
+        "Дата оформления": document["issued_at"],
+        "Пасека": f"{document['apiary']['name']}, {document['apiary']['region']}",
+        "Получатель": document["recipient"],
+        "Продукция": document["product_name"],
+        "Масса партии, кг": document["weight_kg"],
+        "Номер партии": document["batch_number"],
+        "Дата выработки": document["production_date"],
+        "Годен до": document["expiry_date"],
+        "Заключение ветсанэкспертизы": document["examination_conclusion"],
+        "disclaimer": document["disclaimer"],
+    })
+    return Response(content=content, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="demo-mercury-vsd-{document_id}.pdf"'})
 
 
 @app.get("/api/rentals/listings")
