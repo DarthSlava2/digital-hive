@@ -10,6 +10,7 @@ from sqlmodel import Session, select
 from .analytics.alerts import evaluate
 from .analytics.happiness import happiness_index
 from .db import get_session, init_db
+from .llm import LLMConfigurationError, LLMProviderError, generate_advice
 from .models import Alert, Apiary, ApiaryCreate, Hive, HiveCreate, Reading, ReadingIn
 
 
@@ -139,6 +140,23 @@ def resolve_alert(alert_id: int, s: Session = SessionDep):
     if not alert:
         raise HTTPException(404, "alert not found")
     alert.resolved = True
+    s.add(alert)
+    s.commit()
+    s.refresh(alert)
+    return alert
+
+
+@app.post("/api/alerts/{alert_id}/advice", response_model=Alert)
+def advise_alert(alert_id: int, s: Session = SessionDep):
+    alert = s.get(Alert, alert_id)
+    if not alert:
+        raise HTTPException(404, "alert not found")
+    try:
+        alert.advice = generate_advice(alert)
+    except LLMConfigurationError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except LLMProviderError as exc:
+        raise HTTPException(502, str(exc)) from exc
     s.add(alert)
     s.commit()
     s.refresh(alert)
