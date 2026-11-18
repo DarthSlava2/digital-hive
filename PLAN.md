@@ -63,4 +63,4 @@
 
 ## Этап 8. Демо
 - [x] 8.1 Сценарий демо и сид-данные
-- [ ] 8.2 E2E-тесты, деплой
+- [x] 8.2 E2E API + production SSR smoke на pytest; Windows/SQLite сборка и запуск, `.env.example`, `docs/deploy.md` — glm-5.3-flash + ведущий
