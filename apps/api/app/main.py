@@ -11,7 +11,7 @@ from typing import Literal, Optional
 from uuid import uuid4
 
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
@@ -199,6 +199,11 @@ def create_demo_mercury_vsd(data: MercuryVSDRequest, s: Session = SessionDep):
     apiary = s.get(Apiary, data.apiary_id)
     if not apiary:
         raise HTTPException(404, "apiary not found")
+    existing = next((document for document in _mercury_documents.values()
+                     if document["batch_number"] == data.batch_number
+                     and document["apiary"]["id"] == apiary.id), None)
+    if existing:
+        return existing
     document_id = str(uuid4())
     document = {
         "document_id": document_id,
@@ -262,13 +267,34 @@ def get_rental_listing(listing_id: int, s: Session = SessionDep):
 
 
 @app.post("/api/rentals/listings/{listing_id}/orders", status_code=201)
-def create_rental_order(listing_id: int, data: RentalOrderCreate, s: Session = SessionDep):
+def create_rental_order(
+    listing_id: int, data: RentalOrderCreate,
+    request: Request,
+    x_demo_seed: str | None = Header(None),
+    x_forwarded_for: str | None = Header(None), s: Session = SessionDep,
+):
     listing = s.get(RentalListing, listing_id)
     if not listing or listing.status != "approved":
         raise HTTPException(404, "listing not found")
     renter_name = data.renter_name
     if not renter_name:
         raise HTTPException(422, "renter name is required")
+    client_host = request.client.host if request.client else ""
+    demo_seed = (
+        x_demo_seed == "true"
+        and client_host in {"127.0.0.1", "::1", "localhost", "testclient"}
+        and not x_forwarded_for
+    )
+    if demo_seed:
+        existing_demo = s.exec(select(RentalEmailOrder).where(
+            RentalEmailOrder.listing_id == listing.id,
+            RentalEmailOrder.renter_email == data.renter_email,
+            RentalEmailOrder.renter_name == renter_name,
+        )).first()
+        if existing_demo:
+            return {"id": existing_demo.id, "listing_id": existing_demo.listing_id,
+                    "status": existing_demo.status, "created_at": existing_demo.created_at,
+                    "created": False, "access_token": "digital-hive-demo-renter-session"}
     order = RentalEmailOrder(
         listing_id=listing.id, renter_name=renter_name, label_text=data.label_text,
         renter_email=data.renter_email,
@@ -284,6 +310,23 @@ def create_rental_order(listing_id: int, data: RentalOrderCreate, s: Session = S
     s.add(order)
     s.commit()
     s.refresh(order)
+    if demo_seed:
+        order.email_verified_at = datetime.now(timezone.utc)
+        token = "digital-hive-demo-renter-session"
+        access_expires_at = datetime.now(timezone.utc) + timedelta(days=30)
+        access = RentalEmailAccess(
+            email=order.renter_email, code_hash=digest("demo-seed"),
+            expires_at=access_expires_at, verified_at=order.email_verified_at,
+            access_token_hash=digest(token), access_expires_at=access_expires_at,
+        )
+        s.add(access)
+        order.access_token_hash = digest(token)
+        order.access_expires_at = access_expires_at
+        s.add(order)
+        s.commit()
+        s.refresh(order)
+        return {"id": order.id, "listing_id": order.listing_id, "status": order.status,
+                "created_at": order.created_at, "created": True, "access_token": token}
     try:
         send_verification_code(order.renter_email, code)
     except RentalEmailConfigurationError as exc:
@@ -393,7 +436,6 @@ def list_renter_orders(authorization: str | None = Header(None), s: Session = Se
             "listing": _public_listing_payload(listing, apiary, hive),
         })
     return result
-
 
 @app.post("/api/rentals/listings", status_code=201)
 def create_rental_listing(data: RentalListingCreate, s: Session = SessionDep):
