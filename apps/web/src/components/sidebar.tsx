@@ -13,6 +13,7 @@ const navigation = [
   { label: "Внешние риски", href: "/risks", icon: "◇" },
   { label: "Объявления", href: "/rentals", icon: "⌂" },
   { label: "Мои аренды", href: "/rentals#renter-cabinet", icon: "▤" },
+  { label: "Этикетки", href: "/label", icon: "▤" },
 ];
 
 export function Sidebar() {
