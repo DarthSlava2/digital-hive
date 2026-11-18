@@ -5,8 +5,8 @@ import { usePathname } from "next/navigation";
 
 const navigation = [
   { label: "Мониторинг", href: "/", icon: "◉" },
-  { label: "Аналитика", href: "/analytics", icon: "⌁", section: "analytics" },
-  { label: "Тревоги", href: "/alerts", icon: "△", section: "alerts" },
+  { label: "Аналитика", href: "/analytics", icon: "⌁" },
+  { label: "Тревоги", href: "/alerts", icon: "△" },
   { label: "Задачи", href: "/tasks", icon: "▤" },
   { label: "Журнал", href: "/journal", icon: "≡" },
   { label: "Схема пасеки", href: "/apiary", icon: "⌗" },
@@ -35,7 +35,7 @@ export function Sidebar() {
           return (
             <Link
               className={`nav-link${active ? " nav-link-active" : ""}`}
-              href={item.section ? `/?section=${item.section}` : item.href}
+              href={item.href}
               key={item.href}
               aria-current={active ? "page" : undefined}
               title={item.label}
