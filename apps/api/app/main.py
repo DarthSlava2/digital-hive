@@ -12,6 +12,7 @@ from .analytics.happiness import happiness_index
 from .db import get_session, init_db
 from .llm import LLMConfigurationError, LLMProviderError, generate_advice
 from .models import Alert, Apiary, ApiaryCreate, Hive, HiveCreate, JournalEntry, JournalEntryCreate, Reading, ReadingIn, Task, TaskCreate
+from .weather import WeatherProviderError, get_weather
 
 
 @asynccontextmanager
@@ -38,6 +39,19 @@ def health():
 @app.get("/api/apiaries", response_model=list[Apiary])
 def list_apiaries(s: Session = SessionDep):
     return s.exec(select(Apiary)).all()
+
+
+@app.get("/api/apiaries/{apiary_id}/weather")
+def apiary_weather(apiary_id: int, s: Session = SessionDep):
+    apiary = s.get(Apiary, apiary_id)
+    if not apiary:
+        raise HTTPException(404, "apiary not found")
+    if not (-90 <= apiary.lat <= 90 and -180 <= apiary.lon <= 180):
+        raise HTTPException(422, "apiary coordinates are invalid")
+    try:
+        return {"apiary_id": apiary_id, "apiary_name": apiary.name, "coordinates": {"lat": apiary.lat, "lon": apiary.lon}, **get_weather(apiary.lat, apiary.lon)}
+    except WeatherProviderError as exc:
+        raise HTTPException(502, str(exc)) from exc
 
 
 @app.post("/api/apiaries", response_model=Apiary, status_code=201)
