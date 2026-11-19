@@ -350,6 +350,24 @@ button:disabled { cursor: wait; opacity: .65; }
 .journal-entry-content > p { margin: 6px 0; color: #58635a; font-size: 11px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .journal-author { color: #929a93; font-size: 9px; }
 .apiary-workspace { max-width: 1120px; }
+.apiary-management,.apiary-detail { max-width: 1120px; }
+.apiary-create,.apiary-list,.apiary-facts,.apiary-description,.apiary-hives { margin-top: 22px; border-top: 1px solid var(--line); padding-top: 16px; }
+.apiary-create h2,.apiary-list h2,.apiary-description h2,.apiary-hives h2 { margin: 0; font-size: 15px; }
+.apiary-create form { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:end; gap:12px; margin-top:14px; }
+.apiary-create label,.apiary-meta-fields label,.photo-upload { display:grid; gap:6px; color:#68736a; font-size:11px; }
+.apiary-create input,.apiary-meta-fields input,.apiary-meta-fields textarea { width:100%; min-height:36px; border:1px solid var(--line); border-radius:4px; background:#fff; padding:8px; color:#303a33; font:inherit; }
+.apiary-create button { min-height:36px; }
+.apiary-admin-item { display:grid; gap:12px; border-bottom:1px solid var(--line); padding:16px 0; }
+.apiary-admin-selected { border-left:3px solid var(--brand); padding-left:12px; }
+.apiary-admin-heading,.apiary-admin-actions { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+.apiary-admin-heading h3 { margin:0; font-size:14px; }.apiary-admin-heading p { margin:4px 0 0; color:#768078; font-size:11px; }
+.apiary-admin-actions { flex-wrap:wrap; }.apiary-admin-actions button[aria-pressed="true"] { border-color:var(--brand); color:var(--brand); }
+.apiary-meta-fields { display:grid; grid-template-columns:1fr 2fr; gap:12px; }.apiary-meta-fields textarea { resize:vertical; }
+.photo-upload input { font:inherit; }.apiary-photo-strip,.apiary-gallery { display:flex; flex-wrap:wrap; gap:8px; }.apiary-photo-strip figure { position:relative; width:110px; height:82px; margin:0; }.apiary-photo-strip img,.apiary-gallery img { width:100%; height:100%; object-fit:cover; }.apiary-photo-strip button { position:absolute; top:3px; right:3px; width:24px; height:24px; border:0; border-radius:50%; background:#fff; cursor:pointer; }
+.apiary-gallery { display:grid; grid-template-columns:repeat(auto-fill,minmax(160px,1fr)); margin-top:18px; }.apiary-gallery figure { margin:0; }.apiary-gallery img { aspect-ratio:4/3; }.apiary-gallery figcaption { display:flex; justify-content:space-between; gap:8px; padding-top:5px; color:#68736a; font-size:10px; }.apiary-gallery figcaption button { border:0; background:none; color:#b74429; cursor:pointer; font:inherit; }
+.apiary-facts { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; }.apiary-facts div { display:grid; gap:5px; min-width:0; }.apiary-facts span,.apiary-hive-grid span,.apiary-hive-grid small { color:#778178; font-size:10px; }.apiary-facts strong { overflow-wrap:anywhere; font-size:12px; }
+.apiary-description p { color:#58635a; font-size:12px; line-height:1.6; white-space:pre-wrap; }.apiary-hive-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(120px,1fr)); gap:8px; margin-top:12px; }.apiary-hive-grid a { display:grid; gap:5px; border:1px solid var(--line); border-radius:4px; padding:12px; color:inherit; text-decoration:none; }
+@media(max-width:640px) { .apiary-create form,.apiary-meta-fields { grid-template-columns:1fr; }.apiary-admin-heading { align-items:flex-start; flex-direction:column; }.apiary-facts { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 .apiary-selectors { align-items: center; justify-content: space-between; margin-bottom: 22px; }
 .apiary-selectors label { width: min(380px, 100%); }
 .apiary-location { margin: 0; color: #778079; font-size: 11px; }

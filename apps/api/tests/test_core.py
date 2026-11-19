@@ -1,4 +1,7 @@
 from conftest import make_reading
+from app import db
+from app.models import Apiary
+from sqlmodel import Session
 
 
 def test_health(client):
@@ -7,6 +10,48 @@ def test_health(client):
 
 def test_hive_requires_apiary(client):
     assert client.post("/api/hives", json={"apiary_id": 999, "number": 1}).status_code == 404
+
+
+def test_apiary_crud_ownership_photos_and_happiness(client):
+    data = {"name": "Моя пасека", "region": "Карелия", "lat": 61.2, "lon": 33.8,
+            "address": "Лесная, 1", "description": "Северная точка", "honey_plants": ["кипрей"],
+            "contacts": {"phone": "+70000000000"}}
+    created = client.post("/api/apiaries", json=data)
+    assert created.status_code == 201
+    apiary = created.json()
+    assert apiary["owner_id"] == client.test_user_id and apiary["address"] == data["address"]
+    second = client.post("/api/apiaries", json=data | {"name": "Вторая"}).json()
+    assert [item["id"] for item in client.get("/api/apiaries").json()] == [apiary["id"], second["id"]]
+    hive = client.post("/api/hives", json={"apiary_id": apiary["id"], "number": 1}).json()
+    from conftest import make_reading
+    client.post("/api/readings", json={"readings": [make_reading(hive["id"], "2026-06-01T10:00:00Z")]})
+    photo = client.post(f"/api/apiaries/{apiary['id']}/photos", json={"url": "https://example.test/apiary.jpg", "title": "Пасека"})
+    assert photo.status_code == 201
+    detail = client.get(f"/api/apiaries/{apiary['id']}").json()
+    assert detail["photos"][0]["id"] == photo.json()["id"]
+    assert detail["happiness"][0]["hive_id"] == hive["id"]
+    assert client.patch(f"/api/apiaries/{apiary['id']}", json={"description": "Обновлено"}).json()["description"] == "Обновлено"
+    assert client.delete(f"/api/apiaries/{apiary['id']}/photos/{photo.json()['id']}").status_code == 204
+    assert client.delete(f"/api/apiaries/{apiary['id']}").status_code == 409
+    assert client.get(f"/api/apiaries/{apiary['id']}/hives").status_code == 200
+
+
+def test_apiary_data_is_isolated_between_owners(client):
+    first = client.post("/api/apiaries", json={"name": "Первая", "region": "R", "lat": 1, "lon": 2}).json()
+    from app.models import TrustedDevice, User
+    import hashlib
+    with Session(db.engine) as session:
+        other = User(email="other@example.test", full_name="Other")
+        session.add(other)
+        session.commit()
+        session.refresh(other)
+        session.add(TrustedDevice(user_id=other.id, device_token_hash=hashlib.sha256(b"other-device").hexdigest(), session_token_hash=hashlib.sha256(b"other").hexdigest(), ip_address="testclient"))
+        session.commit()
+    headers = {"Authorization": "Bearer other"}
+    assert client.get("/api/apiaries", headers=headers).json() == []
+    assert client.get(f"/api/apiaries/{first['id']}", headers=headers).status_code == 404
+    assert client.patch(f"/api/apiaries/{first['id']}", headers=headers, json={"name": "Hijack"}).status_code == 404
+    assert client.delete(f"/api/apiaries/{first['id']}", headers=headers).status_code == 404
 
 
 def test_hive_profile_devices_and_media(client, hive):

@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
+import { useAuth } from "@/components/auth-provider";
+import { useApiaries } from "@/components/apiary-provider";
 
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const navigation = [
@@ -24,6 +26,8 @@ const services: { label: string; href: string }[] = [
 type AlertItem = { id: number; hive_id: number; ts: string; message: string; resolved: boolean };
 
 export function Sidebar() {
+  const { user, loading } = useAuth();
+  const { apiaries: activeApiaries, selectedId, select } = useApiaries();
   const pathname = usePathname();
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [readIds, setReadIds] = useState<number[]>([]);
@@ -82,7 +86,7 @@ export function Sidebar() {
         </section>}
         <button className="sidebar-utility" type="button" aria-expanded={globalSearchOpen} onClick={() => setGlobalSearchOpen((value) => !value)}><span aria-hidden="true">⌕</span> Поиск</button>
         {globalSearchOpen && <div className="global-search"><label>Поиск по страницам<input autoFocus type="search" value={searchText} onChange={(event) => setSearchText(event.target.value)} placeholder="Раздел или сервис" /></label><div>{[...navigation.map(({ label, href }) => ({ label, href })), ...services].filter((item) => !searchText || item.label.toLocaleLowerCase("ru-RU").includes(searchText.toLocaleLowerCase("ru-RU"))).map((item) => <Link key={item.href} href={item.href} onClick={() => setGlobalSearchOpen(false)}>{item.label}</Link>)}</div></div>}
-        <label className="apiary-select">ПАСЕКА<select value={apiaryId} onChange={(event) => setApiaryId(event.target.value)} disabled={!apiaries.length}><option value="">Нет пасек</option>{apiaries.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+        <label className="apiary-select">ПАСЕКА<select value={selectedId ?? ""} onChange={(event) => select(Number(event.target.value))} disabled={!activeApiaries.length}><option value="">Нет пасек</option>{activeApiaries.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><Link href="/apiaries">Управление пасеками</Link></label>
         <div className="nav-caption">ПАСЕКА</div>
         <nav className="navigation" aria-label="Основная навигация">
           {navigation.map((item) => {
@@ -92,6 +96,7 @@ export function Sidebar() {
           })}
         </nav>
         <Link className="new-entry-button" href="/journal"><span aria-hidden="true">+</span> Новая запись</Link>
+        <Link className="account-link" href={user ? "/profile" : "/login"} aria-label={user ? "Профиль" : "Войти"}>{user?.avatar_url ? <img src={user.avatar_url} alt="" /> : <span className="account-avatar">{user ? (user.name || user.email).slice(0, 1).toUpperCase() : "↗"}</span>}<span>{loading ? "Аккаунт…" : user?.name || user?.email || "Войти"}</span></Link>
         <div className="sidebar-footer"><span className="footer-dot" /><span>Платформа готова</span></div>
       </aside>
       <header className="service-header" aria-label="Сервисы">

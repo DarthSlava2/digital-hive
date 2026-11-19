@@ -81,11 +81,14 @@ export default function RisksPage() {
     request<Apiary[]>("/api/apiaries").then((items) => {
       if (cancelled) return;
       setApiaries(items);
-      const first = items[0];
+      const stored = localStorage.getItem("digital-hive-selected-apiary") || "";
+      const first = items.find((item) => String(item.id) === stored) || items[0];
       if (first) { setApiaryId(String(first.id)); void loadWeather(String(first.id)); }
       else setLoading(false);
     }).catch(() => { if (!cancelled) { setError("Не удалось загрузить список пасек."); setLoading(false); } });
-    return () => { cancelled = true; };
+    const changed = (event: Event) => { const id = String((event as CustomEvent<number>).detail); setApiaryId(id); void loadWeather(id); };
+    window.addEventListener("digital-hive-apiary-change", changed);
+    return () => { cancelled = true; window.removeEventListener("digital-hive-apiary-change", changed); };
   }, [loadWeather]);
 
   const selectedApiary = apiaries.find((item) => String(item.id) === apiaryId);

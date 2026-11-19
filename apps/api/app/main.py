@@ -9,10 +9,13 @@ import tempfile
 from pathlib import Path
 from typing import Literal, Optional
 from uuid import uuid4
+import secrets
 
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
-from fastapi.responses import Response
+from fastapi import Cookie, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi.responses import JSONResponse, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 from sqlmodel import Session, select
@@ -21,7 +24,7 @@ from .analytics.alerts import evaluate
 from .analytics.happiness import happiness_index
 from .db import get_session, init_db
 from .llm import LLMConfigurationError, LLMProviderError, generate_advice, structure_voice_journal
-from .models import Alert, Apiary, ApiaryCreate, Hive, HiveCreate, HiveDevice, HiveDeviceCreate, HiveMedia, HiveMediaCreate, HiveProfileUpdate, JournalEntry, JournalEntryCreate, PesticideField, Reading, ReadingIn, RentalEmailAccess, RentalEmailOrder, RentalListing, Task, TaskCreate
+from .models import Alert, Apiary, ApiaryCreate, ApiaryUpdate, ApiaryPhoto, ApiaryPhotoCreate, ApiaryPhotoUpdate, Hive, HiveCreate, HiveDevice, HiveDeviceCreate, HiveMedia, HiveMediaCreate, HiveProfileUpdate, JournalEntry, JournalEntryCreate, PesticideField, Reading, ReadingIn, RentalEmailAccess, RentalEmailOrder, RentalListing, Task, TaskCreate, User, TrustedDevice, AuthOtpCode
 from .rental_email import RentalEmailConfigurationError, digest, matches, new_code, new_token, send_verification_code
 from .weather import WeatherProviderError, get_weather
 from .voice import STTConfigurationError, STTProviderError, transcribe_audio
@@ -30,13 +33,124 @@ from .voice import STTConfigurationError, STTProviderError, transcribe_audio
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
+    (Path(__file__).resolve().parent.parent / "static" / "uploads").mkdir(parents=True, exist_ok=True)
     yield
 
 
 app = FastAPI(title="Цифровой улей API", version="0.1.0", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+UPLOAD_DIR = Path(__file__).resolve().parent.parent / "static" / "uploads"
+app.mount("/static/uploads", StaticFiles(directory=UPLOAD_DIR, check_dir=False), name="uploads")
 
 SessionDep = Depends(get_session)
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    peer = request.client.host if request.client else ""
+    trusted = {ip.strip() for ip in os.getenv("TRUSTED_PROXY_IPS", "").split(",") if ip.strip()}
+    if forwarded and peer in trusted:
+        try:
+            import ipaddress
+            return str(ipaddress.ip_address(forwarded.split(",", 1)[0].strip()))
+        except ValueError:
+            return peer
+    return peer
+
+
+def _set_auth_cookies(response: Response, session_token: str, device_token: str | None = None) -> None:
+    response.set_cookie("dh_session", session_token, httponly=True, samesite="lax", secure=os.getenv("ENVIRONMENT") == "production", max_age=60 * 60 * 24 * 30)
+    if device_token:
+        response.set_cookie("dh_device_token", device_token, httponly=True, samesite="lax", secure=os.getenv("ENVIRONMENT") == "production", max_age=60 * 60 * 24 * 365)
+
+
+def _user_payload(user: User) -> dict:
+    return {"id": user.id, "email": user.email, "name": user.full_name, "full_name": user.full_name, "bio": user.bio,
+            "phone": user.phone, "telegram": user.telegram, "avatar_url": user.avatar_url,
+            "role": user.role, "created_at": user.created_at}
+
+
+def current_user(
+    request: Request,
+    authorization: str | None = Header(None),
+    x_session_token: str | None = Header(None),
+    x_device_token: str | None = Header(None),
+    dh_session: str | None = Cookie(None),
+    x_demo_seed: str | None = Header(None),
+    x_forwarded_for: str | None = Header(None),
+    s: Session = SessionDep,
+) -> User:
+    token = x_session_token or dh_session
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization[7:].strip()
+    if not token:
+        device_token = x_device_token or request.cookies.get("dh_device_token")
+        device = s.exec(select(TrustedDevice).where(TrustedDevice.device_token_hash == digest(device_token))).first() if device_token else None
+        if device and device.ip_address == _client_ip(request):
+            user = s.get(User, device.user_id)
+            if user:
+                if user.is_blocked:
+                    raise HTTPException(403, user.block_reason or "account is blocked")
+                device.last_seen_at = datetime.now(timezone.utc)
+                session_token = new_token()
+                device.session_token_hash = digest(session_token)
+                s.add(device)
+                s.commit()
+                request.state.auth_session_token = session_token
+                return user
+    if token:
+        device = s.exec(select(TrustedDevice).where(TrustedDevice.session_token_hash == digest(token))).first()
+        if device:
+            user = s.get(User, device.user_id)
+            if user and not user.is_blocked:
+                device.last_seen_at = datetime.now(timezone.utc)
+                s.add(device)
+                s.commit()
+                return user
+            if user:
+                raise HTTPException(403, user.block_reason or "account is blocked")
+    else:
+        # The repository demo seeder may create listings only from a direct
+        # loopback request; forwarded requests can never use this bypass.
+        peer = request.client.host if request.client else ""
+        if (x_demo_seed == "true" and
+                peer in {"127.0.0.1", "::1", "testclient"} and
+                not request.headers.get("x-forwarded-for")):
+            user = s.exec(select(User).where(User.email == "user@digital-hive.local")).first()
+            if not user:
+                user = User(email="user@digital-hive.local", full_name="Demo user")
+                s.add(user)
+                s.commit()
+                s.refresh(user)
+            if user.is_blocked:
+                raise HTTPException(403, user.block_reason or "account is blocked")
+            return user
+    raise HTTPException(401, "invalid session" if token else "authentication required")
+
+
+def _normalize_email(value: str) -> str:
+    email = value.strip().lower()
+    if len(email) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+        raise HTTPException(422, "invalid email address")
+    return email
+
+
+class AuthOtpRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+
+
+class AuthOtpVerify(AuthOtpRequest):
+    code: str = Field(pattern=r"^\d{6}$")
+    full_name: str | None = Field(default=None, max_length=120)
+
+
+class ProfilePatch(BaseModel):
+    full_name: str | None = Field(default=None, min_length=1, max_length=120)
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    phone: str | None = Field(default=None, max_length=40)
+    bio: str | None = Field(default=None, max_length=2000)
+    telegram: str | None = Field(default=None, max_length=80)
+    avatar_url: str | None = Field(default=None, max_length=2048)
 
 
 def _utc(dt: datetime) -> datetime:
@@ -137,6 +251,167 @@ def _moderator_required(x_moderator_token: str | None) -> None:
 
 MERCURY_DISCLAIMER = 'ДЕМОНСТРАЦИОННЫЙ ДОКУМЕНТ (заглушка ФГИС «Меркурий»). Не официальный ВСД.'
 _mercury_documents: dict[str, dict] = {}
+
+
+@app.post("/api/auth/request-code", status_code=202)
+@app.post("/api/auth/otp/request", status_code=202, include_in_schema=False)
+def request_auth_otp(data: AuthOtpRequest, request: Request, s: Session = SessionDep):
+    email = _normalize_email(data.email)
+    user = s.exec(select(User).where(User.email == email)).first()
+    is_new = user is None
+    if user and user.is_blocked:
+        raise HTTPException(403, user.block_reason or "account is blocked")
+    device_token = request.cookies.get("dh_device_token") or request.headers.get("x-device-token")
+    if user and device_token:
+        device = s.exec(select(TrustedDevice).where(TrustedDevice.user_id == user.id, TrustedDevice.device_token_hash == digest(device_token))).first()
+        if device and device.ip_address == _client_ip(request):
+            session_token = new_token()
+            device.session_token_hash = digest(session_token)
+            device.last_seen_at = datetime.now(timezone.utc)
+            s.add(device)
+            s.commit()
+            result = JSONResponse(jsonable_encoder({"requires_code": False, "access_token": session_token, "user": _user_payload(user)}))
+            _set_auth_cookies(result, session_token)
+            result.set_cookie("dh_device_token", device_token, httponly=True, samesite="lax", secure=os.getenv("ENVIRONMENT") == "production", max_age=60 * 60 * 24 * 365)
+            return result
+    now = datetime.now(timezone.utc)
+    previous = s.exec(select(AuthOtpCode).where(AuthOtpCode.email == email, AuthOtpCode.used == False).order_by(AuthOtpCode.id.desc())).first()  # noqa: E712
+    if previous and (now - _utc(previous.created_at)).total_seconds() < 60:
+        raise HTTPException(429, "please wait before requesting another code")
+    code = new_code()
+    s.add(AuthOtpCode(email=email, code_hash=digest(code), expires_at=now + timedelta(minutes=10)))
+    s.commit()
+    try:
+        send_verification_code(email, code)
+    except RentalEmailConfigurationError:
+        record = s.exec(select(AuthOtpCode).where(AuthOtpCode.email == email, AuthOtpCode.used == False).order_by(AuthOtpCode.id.desc())).first()
+        if record:
+            record.used = True
+            s.add(record)
+            s.commit()
+        raise HTTPException(503, "email delivery is unavailable")
+    except (OSError, smtplib.SMTPException) as exc:
+        record = s.exec(select(AuthOtpCode).where(AuthOtpCode.email == email, AuthOtpCode.used == False).order_by(AuthOtpCode.id.desc())).first()
+        if record:
+            record.used = True
+            s.add(record)
+            s.commit()
+        raise HTTPException(502, "verification email could not be sent") from exc
+    response = JSONResponse({"requires_code": True, "is_new_user": is_new, **({"dev_code": code} if os.getenv("ENVIRONMENT") != "production" else {})}, status_code=202)
+    return response
+
+
+@app.post("/api/auth/verify-code")
+@app.post("/api/auth/otp/verify", include_in_schema=False)
+def verify_auth_otp(data: AuthOtpVerify, request: Request, response: Response, x_device_token: str | None = Header(None), x_device_id: str | None = Header(None), s: Session = SessionDep):
+    email = _normalize_email(data.email)
+    now = datetime.now(timezone.utc)
+    code = s.exec(select(AuthOtpCode).where(AuthOtpCode.email == email, AuthOtpCode.used == False).order_by(AuthOtpCode.id.desc())).first()  # noqa: E712
+    if not code or _utc(code.expires_at) <= now or code.attempts >= 5:
+        raise HTTPException(400, "invalid or expired verification code")
+    if not matches(data.code, code.code_hash):
+        code.attempts += 1
+        s.add(code)
+        s.commit()
+        raise HTTPException(400, "invalid or expired verification code")
+    user = s.exec(select(User).where(User.email == email)).first()
+    if user and user.is_blocked:
+        code.used = True
+        s.add(code)
+        s.commit()
+        raise HTTPException(403, "account is blocked")
+    code.used = True
+    if user is None:
+        name = (data.full_name or email.split("@", 1)[0]).strip()
+        user = User(email=email, full_name=name or email.split("@", 1)[0])
+        s.add(user)
+        s.commit()
+        s.refresh(user)
+    token = new_token()
+    device_token = secrets.token_urlsafe(32)
+    device_id = (x_device_id or x_device_token or "").strip()[:128]
+    device = TrustedDevice(user_id=user.id, device_id=device_id, device_token_hash=digest(device_token),
+                           session_token_hash=digest(token), ip_address=_client_ip(request), user_agent=request.headers.get("user-agent", "")[:500])
+    s.add(code)
+    s.add(device)
+    s.commit()
+    _set_auth_cookies(response, token, device_token)
+    return {"access_token": token, "device_token": device_token, "token_type": "bearer", "user": _user_payload(user)}
+
+
+@app.get("/api/auth/me")
+def auth_me(request: Request, user: User = Depends(current_user)):
+    return {**_user_payload(user), **({"access_token": request.state.auth_session_token} if hasattr(request.state, "auth_session_token") else {})}
+
+
+@app.get("/api/users/me")
+def users_me(request: Request, user: User = Depends(current_user)):
+    return {**_user_payload(user), **({"access_token": request.state.auth_session_token} if hasattr(request.state, "auth_session_token") else {})}
+
+
+@app.get("/api/users/{user_id}")
+def public_user(user_id: int, s: Session = SessionDep):
+    user = s.get(User, user_id)
+    if not user:
+        raise HTTPException(404, "user not found")
+    return {key: _user_payload(user)[key] for key in ("id", "full_name", "bio", "avatar_url", "role", "created_at")}
+
+
+@app.patch("/api/auth/profile")
+@app.patch("/api/users/me")
+def update_auth_profile(data: ProfilePatch, user: User = Depends(current_user), s: Session = SessionDep):
+    if user.is_blocked:
+        raise HTTPException(403, user.block_reason or "account is blocked")
+    for key, value in data.model_dump(exclude_unset=True).items():
+        setattr(user, "full_name" if key == "name" else key, value.strip() if isinstance(value, str) else value)
+    if not user.full_name:
+        raise HTTPException(422, "name is required")
+    s.add(user)
+    s.commit()
+    s.refresh(user)
+    return _user_payload(user)
+
+
+@app.post("/api/auth/avatar")
+@app.post("/api/uploads")
+async def upload_auth_avatar(file: UploadFile = File(...), user: User = Depends(current_user), s: Session = SessionDep):
+    if user.is_blocked:
+        raise HTTPException(403, user.block_reason or "account is blocked")
+    allowed = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
+    suffix = allowed.get(file.content_type or "")
+    if not suffix or Path(file.filename or "").suffix.lower() not in {suffix, ".jpeg" if suffix == ".jpg" else suffix}:
+        raise HTTPException(415, "unsupported image type")
+    content = await file.read(5 * 1024 * 1024 + 1)
+    await file.close()
+    if not content or len(content) > 5 * 1024 * 1024:
+        raise HTTPException(413, "image must be between 1 byte and 5 MB")
+    signatures = {".jpg": content.startswith(b"\xff\xd8\xff"), ".png": content.startswith(b"\x89PNG\r\n\x1a\n"),
+                  ".webp": content.startswith(b"RIFF") and content[8:12] == b"WEBP"}
+    if not signatures[suffix]:
+        raise HTTPException(415, "file content does not match image type")
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    name = f"{uuid4().hex}{suffix}"
+    (UPLOAD_DIR / name).write_bytes(content)
+    url = f"/static/uploads/{name}"
+    return {"url": url, "avatar_url": url}
+
+
+@app.post("/api/auth/logout", include_in_schema=False)
+@app.post("/api/auth/logout")
+def auth_logout(request: Request, authorization: str | None = Header(None), x_session_token: str | None = Header(None), s: Session = SessionDep):
+    token = x_session_token or request.cookies.get("dh_session")
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization[7:].strip()
+    if token:
+        device = s.exec(select(TrustedDevice).where(TrustedDevice.session_token_hash == digest(token))).first()
+        if device:
+            device.session_token_hash = ""
+            s.add(device)
+            s.commit()
+    response = JSONResponse({"status": "ok"})
+    response.delete_cookie("dh_session")
+    # Keep the trusted device cookie and database record for same-device login.
+    return response
 
 
 def _mercury_font_path() -> Path:
@@ -282,8 +557,9 @@ def create_rental_order(
     client_host = request.client.host if request.client else ""
     demo_seed = (
         x_demo_seed == "true"
-        and client_host in {"127.0.0.1", "::1", "localhost", "testclient"}
+        and client_host in {"127.0.0.1", "::1", "testclient"}
         and not x_forwarded_for
+        and not request.headers.get("x-forwarded-for")
     )
     if demo_seed:
         existing_demo = s.exec(select(RentalEmailOrder).where(
@@ -292,9 +568,20 @@ def create_rental_order(
             RentalEmailOrder.renter_name == renter_name,
         )).first()
         if existing_demo:
+            token = new_token()
+            expiry = datetime.now(timezone.utc) + timedelta(days=30)
+            existing_demo.access_token_hash = digest(token)
+            existing_demo.access_expires_at = expiry
+            s.add(existing_demo)
+            s.add(RentalEmailAccess(
+                email=existing_demo.renter_email, code_hash=digest(new_token()),
+                expires_at=expiry, verified_at=datetime.now(timezone.utc),
+                access_token_hash=digest(token), access_expires_at=expiry,
+            ))
+            s.commit()
             return {"id": existing_demo.id, "listing_id": existing_demo.listing_id,
                     "status": existing_demo.status, "created_at": existing_demo.created_at,
-                    "created": False, "access_token": "digital-hive-demo-renter-session"}
+                    "created": False, "access_token": token}
     order = RentalEmailOrder(
         listing_id=listing.id, renter_name=renter_name, label_text=data.label_text,
         renter_email=data.renter_email,
@@ -312,10 +599,10 @@ def create_rental_order(
     s.refresh(order)
     if demo_seed:
         order.email_verified_at = datetime.now(timezone.utc)
-        token = "digital-hive-demo-renter-session"
+        token = new_token()
         access_expires_at = datetime.now(timezone.utc) + timedelta(days=30)
         access = RentalEmailAccess(
-            email=order.renter_email, code_hash=digest("demo-seed"),
+            email=order.renter_email, code_hash=digest(new_token()),
             expires_at=access_expires_at, verified_at=order.email_verified_at,
             access_token_hash=digest(token), access_expires_at=access_expires_at,
         )
@@ -438,7 +725,7 @@ def list_renter_orders(authorization: str | None = Header(None), s: Session = Se
     return result
 
 @app.post("/api/rentals/listings", status_code=201)
-def create_rental_listing(data: RentalListingCreate, s: Session = SessionDep):
+def create_rental_listing(data: RentalListingCreate, user: User = Depends(current_user), s: Session = SessionDep):
     title = data.title.strip()
     if not title or len(title) > 160:
         raise HTTPException(422, "title must contain 1 to 160 characters")
@@ -449,7 +736,7 @@ def create_rental_listing(data: RentalListingCreate, s: Session = SessionDep):
     if not hive or hive.apiary_id != apiary.id:
         raise HTTPException(422, "hive does not belong to apiary")
     listing = RentalListing(
-        apiary_id=apiary.id, hive_id=hive.id, title=title,
+        apiary_id=apiary.id, hive_id=hive.id, owner_id=user.id, title=title,
         description=data.description.strip(), price_rub=data.price_rub,
     )
     s.add(listing)
@@ -583,9 +870,20 @@ def health():
     return {"status": "ok"}
 
 
+def _visible_apiaries(s: Session, user: User):
+    return s.exec(select(Apiary).where(Apiary.owner_id == user.id).order_by(Apiary.id)).all()
+
+
+def _owned_apiary(apiary_id: int, s: Session, user: User) -> Apiary:
+    apiary = s.get(Apiary, apiary_id)
+    if not apiary or apiary.owner_id != user.id:
+        raise HTTPException(404, "apiary not found")
+    return apiary
+
+
 @app.get("/api/apiaries", response_model=list[Apiary])
-def list_apiaries(s: Session = SessionDep):
-    return s.exec(select(Apiary)).all()
+def list_apiaries(user: User = Depends(current_user), s: Session = SessionDep):
+    return _visible_apiaries(s, user)
 
 
 @app.get("/api/pesticides")
@@ -595,10 +893,8 @@ def list_pesticides(s: Session = SessionDep):
 
 
 @app.get("/api/apiaries/{apiary_id}/risks")
-def apiary_pesticide_risks(apiary_id: int, s: Session = SessionDep):
-    apiary = s.get(Apiary, apiary_id)
-    if not apiary:
-        raise HTTPException(404, "apiary not found")
+def apiary_pesticide_risks(apiary_id: int, user: User = Depends(current_user), s: Session = SessionDep):
+    apiary = _owned_apiary(apiary_id, s, user)
     if not _valid_coordinate(apiary.lat, apiary.lon):
         raise HTTPException(422, "apiary coordinates are invalid")
 
@@ -625,10 +921,8 @@ def apiary_pesticide_risks(apiary_id: int, s: Session = SessionDep):
 
 
 @app.get("/api/apiaries/{apiary_id}/weather")
-def apiary_weather(apiary_id: int, s: Session = SessionDep):
-    apiary = s.get(Apiary, apiary_id)
-    if not apiary:
-        raise HTTPException(404, "apiary not found")
+def apiary_weather(apiary_id: int, user: User = Depends(current_user), s: Session = SessionDep):
+    apiary = _owned_apiary(apiary_id, s, user)
     if not (-90 <= apiary.lat <= 90 and -180 <= apiary.lon <= 180):
         raise HTTPException(422, "apiary coordinates are invalid")
     try:
@@ -638,23 +932,99 @@ def apiary_weather(apiary_id: int, s: Session = SessionDep):
 
 
 @app.post("/api/apiaries", response_model=Apiary, status_code=201)
-def create_apiary(data: ApiaryCreate, s: Session = SessionDep):
-    obj = Apiary.model_validate(data)
+def create_apiary(data: ApiaryCreate, user: User = Depends(current_user), s: Session = SessionDep):
+    obj = Apiary.model_validate(data, update={"owner_id": user.id})
     s.add(obj)
     s.commit()
     s.refresh(obj)
     return obj
 
 
+@app.get("/api/apiaries/{apiary_id}")
+def get_apiary(apiary_id: int, user: User = Depends(current_user), s: Session = SessionDep):
+    apiary = _owned_apiary(apiary_id, s, user)
+    hives = s.exec(select(Hive).where(Hive.apiary_id == apiary_id).order_by(Hive.number)).all()
+    photos = s.exec(select(ApiaryPhoto).where(ApiaryPhoto.apiary_id == apiary_id).order_by(ApiaryPhoto.created_at.desc(), ApiaryPhoto.id.desc())).all()
+    happiness = []
+    for hive in hives:
+        latest = s.exec(select(Reading).where(Reading.hive_id == hive.id).order_by(Reading.ts.desc(), Reading.id.desc())).first()
+        if latest:
+            history = s.exec(select(Reading).where(Reading.hive_id == hive.id, Reading.ts >= latest.ts - timedelta(hours=24), Reading.ts < latest.ts).order_by(Reading.ts)).all()
+            happiness.append({"hive_id": hive.id, **happiness_index(latest, history)})
+    return {**apiary.model_dump(), "hives": [hive.model_dump() for hive in hives], "photos": [photo.model_dump() for photo in photos], "happiness": happiness}
+
+
+@app.patch("/api/apiaries/{apiary_id}", response_model=Apiary)
+def update_apiary(apiary_id: int, data: ApiaryUpdate, user: User = Depends(current_user), s: Session = SessionDep):
+    apiary = _owned_apiary(apiary_id, s, user)
+    for key, value in data.model_dump(exclude_unset=True).items():
+        setattr(apiary, key, value)
+    s.add(apiary)
+    s.commit()
+    s.refresh(apiary)
+    return apiary
+
+
+@app.delete("/api/apiaries/{apiary_id}", status_code=204)
+def delete_apiary(apiary_id: int, user: User = Depends(current_user), s: Session = SessionDep):
+    apiary = _owned_apiary(apiary_id, s, user)
+    if s.exec(select(Hive).where(Hive.apiary_id == apiary_id)).first():
+        raise HTTPException(409, "apiary with hives cannot be deleted")
+    for photo in s.exec(select(ApiaryPhoto).where(ApiaryPhoto.apiary_id == apiary_id)).all():
+        s.delete(photo)
+    s.delete(apiary)
+    s.commit()
+
+
+@app.post("/api/apiaries/{apiary_id}/photos", response_model=ApiaryPhoto, status_code=201)
+def create_apiary_photo(apiary_id: int, data: ApiaryPhotoCreate, user: User = Depends(current_user), s: Session = SessionDep):
+    _owned_apiary(apiary_id, s, user)
+    photo = ApiaryPhoto(apiary_id=apiary_id, url=data.url, title=data.title)
+    s.add(photo)
+    s.commit()
+    s.refresh(photo)
+    return photo
+
+
+@app.get("/api/apiaries/{apiary_id}/photos", response_model=list[ApiaryPhoto])
+def list_apiary_photos(apiary_id: int, user: User = Depends(current_user), s: Session = SessionDep):
+    _owned_apiary(apiary_id, s, user)
+    return s.exec(select(ApiaryPhoto).where(ApiaryPhoto.apiary_id == apiary_id).order_by(ApiaryPhoto.created_at.desc(), ApiaryPhoto.id.desc())).all()
+
+
+@app.patch("/api/apiaries/{apiary_id}/photos/{photo_id}", response_model=ApiaryPhoto)
+def update_apiary_photo(apiary_id: int, photo_id: int, data: ApiaryPhotoUpdate, user: User = Depends(current_user), s: Session = SessionDep):
+    _owned_apiary(apiary_id, s, user)
+    photo = s.get(ApiaryPhoto, photo_id)
+    if not photo or photo.apiary_id != apiary_id:
+        raise HTTPException(404, "photo not found")
+    for key, value in data.model_dump(exclude_unset=True).items():
+        setattr(photo, key, value)
+    s.add(photo)
+    s.commit()
+    s.refresh(photo)
+    return photo
+
+
+@app.delete("/api/apiaries/{apiary_id}/photos/{photo_id}", status_code=204)
+def delete_apiary_photo(apiary_id: int, photo_id: int, user: User = Depends(current_user), s: Session = SessionDep):
+    _owned_apiary(apiary_id, s, user)
+    photo = s.get(ApiaryPhoto, photo_id)
+    if not photo or photo.apiary_id != apiary_id:
+        raise HTTPException(404, "photo not found")
+    s.delete(photo)
+    s.commit()
+
+
 @app.get("/api/apiaries/{apiary_id}/hives", response_model=list[Hive])
-def list_hives(apiary_id: int, s: Session = SessionDep):
+def list_hives(apiary_id: int, user: User = Depends(current_user), s: Session = SessionDep):
+    _owned_apiary(apiary_id, s, user)
     return s.exec(select(Hive).where(Hive.apiary_id == apiary_id).order_by(Hive.number)).all()
 
 
 @app.post("/api/hives", response_model=Hive, status_code=201)
-def create_hive(data: HiveCreate, s: Session = SessionDep):
-    if not s.get(Apiary, data.apiary_id):
-        raise HTTPException(404, "apiary not found")
+def create_hive(data: HiveCreate, user: User = Depends(current_user), s: Session = SessionDep):
+    _owned_apiary(data.apiary_id, s, user)
     obj = Hive.model_validate(data)
     s.add(obj)
     s.commit()

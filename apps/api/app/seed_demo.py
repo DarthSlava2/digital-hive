@@ -47,6 +47,16 @@ class DemoClient(ApiClient):
 
 def seed_demo(client: DemoClient) -> dict[str, int]:
     hives = ensure_demo_structure(client)
+    apiaries = {item["name"]: item for item in client.get("/api/apiaries")}
+    for name, region, lat, lon, address, description, honey_plants in (
+        ("Пасека Уфа", "Республика Башкортостан", 54.7388, 55.9721, "Уфа", "Демонстрационная городская пасека", ["липа", "гречиха", "разнотравье"]),
+        ("Пасека Иглинский район", "Республика Башкортостан", 54.8312, 56.4128, "Иглинский район", "Пасека среди липовых и разнотравных угодий", ["липа", "разнотравье"]),
+    ):
+        if name not in apiaries:
+            apiaries[name] = client.post("/api/apiaries", {
+                "name": name, "region": region, "lat": lat, "lon": lon,
+                "address": address, "description": description, "honey_plants": honey_plants,
+            })
     for index, hive in enumerate(hives):
         profile = client.get(f"/api/hives/{hive.id}/profile")
         if profile.get("queen_year") is None:

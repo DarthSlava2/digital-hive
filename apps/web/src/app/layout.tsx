@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import { Sidebar } from "@/components/sidebar";
+import { AuthProvider } from "@/components/auth-provider";
+import { ApiaryProvider } from "@/components/apiary-provider";
 
 export const metadata: Metadata = {
   title: "Цифровой улей",
@@ -11,10 +13,10 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
   return (
     <html lang="ru">
       <body>
-        <div className="app-shell">
+        <AuthProvider><ApiaryProvider><div className="app-shell">
           <Sidebar />
           <main className="main-content">{children}</main>
-        </div>
+        </div></ApiaryProvider></AuthProvider>
       </body>
     </html>
   );

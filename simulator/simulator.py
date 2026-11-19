@@ -38,7 +38,7 @@ class ApiClient:
         request = Request(
             f"{self.base_url}{path}",
             data=json.dumps(body).encode() if body is not None else None,
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "X-Demo-Seed": "true"},
             method=method,
         )
         try:

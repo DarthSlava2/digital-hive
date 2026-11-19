@@ -43,6 +43,7 @@ def test_demo_seed_is_complete_and_idempotent(client, monkeypatch):
     }
     second = seed_demo(demo)
     assert second["apiaries"] == 3 and second["hives"] == 45
+    assert {item["name"] for item in demo.get("/api/apiaries")} >= {"Пасека Уфа", "Пасека Иглинский район"}
     with Session(db.engine) as session:
         assert len(session.exec(select(Reading)).all()) == 45
         assert len(session.exec(select(Alert).where(Alert.resolved.is_(False))).all()) >= 1
@@ -61,7 +62,7 @@ def test_demo_seed_header_cannot_skip_email_for_remote_clients(client, hive, mon
     monkeypatch.setenv("RENTAL_MODERATOR_TOKEN", "moderator")
     listing = client.post("/api/rentals/listings", json={
         "apiary_id": hive["apiary_id"], "hive_id": hive["id"], "title": "Test", "price_rub": 100,
-    }).json()
+    }, headers=client.auth_headers).json()
     headers = {"X-Moderator-Token": "moderator"}
     client.post(f"/api/rentals/listings/{listing['id']}/submit", headers=headers)
     client.post(f"/api/rentals/listings/{listing['id']}/moderate", headers=headers, json={"status": "approved"})

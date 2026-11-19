@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { useAuth } from "@/components/auth-provider";
 
 type Apiary = { id: number; name: string; region: string };
 type Hive = { id: number; number: number };
@@ -19,6 +20,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export default function RentalsPage() {
+  const { user, loading: authLoading, request: authRequest } = useAuth();
   const [apiaries, setApiaries] = useState<Apiary[]>([]);
   const [hives, setHives] = useState<Hive[]>([]);
   const [apiaryId, setApiaryId] = useState("");
@@ -71,7 +73,9 @@ export default function RentalsPage() {
   async function createDraft(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault(); setSaving(true); setError(""); setNotice("");
     try {
-      const created = await request<Listing>("/api/rentals/listings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ apiary_id: Number(apiaryId), hive_id: Number(hiveId), title: title.trim(), description: description.trim(), price_rub: Number(price) }) });
+      const response = await authRequest("/api/rentals/listings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ apiary_id: Number(apiaryId), hive_id: Number(hiveId), title: title.trim(), description: description.trim(), price_rub: Number(price) }) });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const created = await response.json() as Listing;
       setTitle(""); setDescription(""); setPrice(""); setNotice(`Черновик № ${created.id} создан. Для отправки на модерацию используйте доверенный клиент API.`);
     } catch { setError("Не удалось создать черновик. Проверьте пасеку, улей и цену."); }
     finally { setSaving(false); }
@@ -121,7 +125,7 @@ export default function RentalsPage() {
     {notice && <div className="notice" role="status">{notice}</div>}
     <section className="rentals-compose" aria-labelledby="rental-form-title">
       <div className="section-heading"><div><h2 id="rental-form-title">Новое объявление</h2><span>Будет создан черновик, публичная публикация требует одобрения</span></div></div>
-      {!apiaries.length ? <p className="analytics-message">Для объявления нужны зарегистрированная пасека и улей.</p> : <>
+      {authLoading ? <p className="analytics-message">Проверяем аккаунт…</p> : !user ? <p><Link className="primary-button" href="/login?next=%2Frentals">Войти для публикации объявления</Link></p> : !apiaries.length ? <p className="analytics-message">Для объявления нужны зарегистрированная пасека и улей.</p> : <>
         <div className="selectors rentals-selectors"><label>Пасека<select value={apiaryId} onChange={(event) => void selectApiary(event.target.value)}>{apiaries.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.region}</option>)}</select></label><label>Улей<select value={hiveId} onChange={(event) => setHiveId(event.target.value)} disabled={!hives.length}>{hives.map((item) => <option key={item.id} value={item.id}>Улей № {item.number}</option>)}{!hives.length && <option value="">Нет ульев</option>}</select></label></div>
         <form className="rental-form" onSubmit={createDraft}><label>Заголовок<input required minLength={1} maxLength={160} value={title} onChange={(event) => setTitle(event.target.value)} /></label><label>Описание<textarea maxLength={4000} rows={3} value={description} onChange={(event) => setDescription(event.target.value)} /></label><label>Цена, ₽ за сезон<input required type="number" min="0" step="1" value={price} onChange={(event) => setPrice(event.target.value)} /></label><button className="primary-button" type="submit" disabled={saving || !hiveId || !title.trim() || price === ""}>{saving ? "Сохраняем…" : "Создать черновик"}</button></form>
       </>}

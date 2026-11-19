@@ -191,7 +191,13 @@ export default function Home() {
     }
   }, []);
 
-  useEffect(() => { void load("", ""); }, []);
+  useEffect(() => {
+    const stored = localStorage.getItem("digital-hive-selected-apiary") || "";
+    void load(stored, "");
+    const changed = (event: Event) => { void load(String((event as CustomEvent<number>).detail), ""); };
+    window.addEventListener("digital-hive-apiary-change", changed);
+    return () => window.removeEventListener("digital-hive-apiary-change", changed);
+  }, [load]);
 
   useEffect(() => { selection.current = { apiaryId, hiveId }; }, [apiaryId, hiveId]);
 

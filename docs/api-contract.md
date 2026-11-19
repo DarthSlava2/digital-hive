@@ -6,11 +6,18 @@
 | Метод | Путь | Описание |
 |---|---|---|
 | GET | `/api/health` | `{"status":"ok"}` |
-| GET | `/api/apiaries` | список пасек |
-| POST | `/api/apiaries` | создать пасеку (`ApiaryCreate`) |
-| GET | `/api/apiaries/{id}/weather` | текущая погода с давлением и прогноз Open-Meteo на 10 дней; при недоступности сети возвращает ранее кешированный ответ с `stale: true`, иначе 502 |
+| GET | `/api/apiaries` | список пасек текущего пользователя; требует Bearer-сессию |
+| POST | `/api/apiaries` | создать пасеку (`ApiaryCreate`: `name`, `region`, `lat`, `lon`, опционально `address`, `description`, `honey_plants`, `contacts`); владелец задаётся сессией |
+| GET | `/api/apiaries/{id}` | детали принадлежащей пользователю пасеки с `hives`, `photos` и `happiness` по последним показаниям ульев |
+| PATCH | `/api/apiaries/{id}` | частично обновить поля принадлежащей пользователю пасеки |
+| DELETE | `/api/apiaries/{id}` | удалить пасеку без ульев; пасека с ульями отвечает 409 |
+| POST | `/api/apiaries/{id}/photos` | добавить фото `{url, title?}` к своей пасеке |
+| GET | `/api/apiaries/{id}/photos` | список фотографий своей пасеки |
+| PATCH | `/api/apiaries/{id}/photos/{photo_id}` | изменить `url` и/или `title` фото своей пасеки |
+| DELETE | `/api/apiaries/{id}/photos/{photo_id}` | удалить фото своей пасеки |
+| GET | `/api/apiaries/{id}/weather` | текущая погода принадлежащей пользователю пасеки с давлением и прогноз Open-Meteo на 10 дней; при недоступности сети возвращает ранее кешированный ответ с `stale: true`, иначе 502; чужая/неизвестная пасека — 404 |
 | GET | `/api/pesticides` | зарегистрированные в `PesticideField` участки: `id`, `name`, `owner`, `chemical`, `hazard_class`, `polygon` (`[[lat, lon], ...]`), `treated_at`, `safe_after`, `is_active`; не создаёт и не дополняет данные из внешних источников |
-| GET | `/api/apiaries/{id}/risks` | `{apiary_id, apiary_name, coordinates, radius_m, fields, warnings}`; `fields` содержит валидные участки на расстоянии до 3000 м от пасеки, расстояние вычисляется до границы полигона (0 м, если пасека внутри), дополнительно возвращаются `distance_m`, `risk_level`, `is_active`; `warnings` — участки с `safe_after` позже текущего UTC; 404 если пасека не найдена, 422 при невалидных координатах пасеки; некорректные полигоны, классы опасности вне 1–4 и даты `treated_at > safe_after` игнорируются |
+| GET | `/api/apiaries/{id}/risks` | результат только для принадлежащей пользователю пасеки: `{apiary_id, apiary_name, coordinates, radius_m, fields, warnings}`; `fields` содержит валидные участки на расстоянии до 3000 м от пасеки, расстояние вычисляется до границы полигона (0 м, если пасека внутри), дополнительно возвращаются `distance_m`, `risk_level`, `is_active`; `warnings` — участки с `safe_after` позже текущего UTC; 404 если пасека не найдена/недоступна, 422 при невалидных координатах пасеки; некорректные полигоны, классы опасности вне 1–4 и даты `treated_at > safe_after` игнорируются |
 | GET | `/api/apiaries/{id}/hives` | ульи пасеки |
 | POST | `/api/hives` | создать улей (`HiveCreate`) |
 | GET | `/api/hives/{id}` | улей |
@@ -28,7 +35,7 @@
 | POST | `/api/journal` | создать запись: `hive_id`, `kind` (`inspection\|feeding\|treatment\|auto\|note`), `text`, опционально `ts`, `data`, `author`; 404 если улей не найден |
 | GET | `/api/rentals/listings` | публично — только одобренные объявления; фильтр `status=draft\|pending\|approved\|rejected` доступен только с `X-Moderator-Token` |
 | GET | `/api/rentals/listings/{id}` | публичная карточка только одобренного объявления: `id`, `apiary_id`, `apiary_name`, `region`, `latitude`, `longitude`, `hive_id`, `hive_number`, `title`, `description`, `price_rub`; статус и фотографии не раскрываются, иначе 404 |
-| POST | `/api/rentals/listings` | создать черновик по `apiary_id`, `hive_id`, `title`, `description`, `price_rub`; проверяет существование пасеки и принадлежность ей улья |
+| POST | `/api/rentals/listings` | требует `Authorization: Bearer <session_token>`; создает черновик по `apiary_id`, `hive_id`, `title`, `description`, `price_rub`; `owner_id` берётся только из текущей сессии, email-код в теле не принимается; проверяет существование пасеки и принадлежность ей улья |
 | POST | `/api/rentals/listings/{id}/orders` | оформить заказ только на одобренное объявление: `renter_name` (1–120 символов), `renter_email`, опционально `label_text` (до 80 символов); создает заказ `new`, отправляет одноразовый код на email и возвращает `id`, `listing_id`, `status`, `created_at`; SMTP должен быть настроен, ошибки доставки возвращают 502/503. Локальная команда seed использует `X-Demo-Seed: true` только с loopback-адреса без `X-Forwarded-For`, помечает заказ подтверждённым без отправки email и возвращает также `created` и локальный bearer-токен для кабинета. |
 | POST | `/api/rentals/email/request-code` | тело `{"email":"..."}`; отправляет код для получения доступа к заказам этого email, срок действия 10 минут |
 | POST | `/api/rentals/email/verify` | тело `{"email":"...","code":"000000"}`; одноразовая проверка (до 5 попыток), возвращает bearer-токен с доступом на 30 дней |
@@ -38,7 +45,22 @@
 
 Email заказов и коды доступа хранятся отдельно от legacy `rental_order`: это сохраняет совместимость SQLite без изменения существующей таблицы через `create_all`. SMTP настраивается только через `SMTP_HOST`, `SMTP_PORT` (по умолчанию 587), `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_SENDER` (по умолчанию `SMTP_USER`); перед отправкой используется STARTTLS. Код и bearer-токен в базе хранятся только как SHA-256-хеши. Старые записи `rental_order` без email не появляются в кабинете. Токен привязан к email и выдает только соответствующие заказы.
 
-Для всех непубличных операций объявлений задайте секрет `RENTAL_MODERATOR_TOKEN` в окружении API. Без настроенного секрета или при неверном токене API отвечает `403`. Это временная MVP-граница доступа: система пока не имеет учётных записей и не подтверждает владение пасекой, поэтому создание объявления не доказывает, что отправитель — её владелец; отправка черновика на модерацию ограничена тем же доверенным токеном. Допустимы только переходы `draft` → `pending` → `approved|rejected`; повторный или недопустимый переход отвечает `409`. Новые объявления всегда создаются в `draft` и не видны в публичной выдаче.
+### Аккаунты
+
+| Метод | Маршрут | Контракт |
+|---|---|---|
+| POST | `/api/auth/request-code` | тело `{"email":"..."}`; нормализует email, отправляет одноразовый 6-значный код (10 минут), хранит только хеш, ограничивает повторный запрос 60 секундами; доверенное устройство с прежним IP получает сессию без OTP |
+| POST | `/api/auth/verify-code` | тело `{"email":"...","code":"000000","full_name":"..."}` (`full_name` необязателен для нового пользователя), опциональный `X-Device-ID`; пользователь создаётся только после успешной проверки одноразового кода (до 5 попыток); возвращает bearer `access_token` и пользователя и выставляет HttpOnly cookies `dh_session`, `dh_device_token` |
+| GET | `/api/users/me` | текущий пользователь, требует сессию в cookie или bearer-токен; заблокированный аккаунт получает 403; device cookie без сессии восстанавливает сессию и возвращает новый `access_token` |
+| GET | `/api/users/{id}` | публичная часть профиля: `id`, `full_name`, `bio`, `avatar_url`, `role`, `created_at`; 404 для неизвестного пользователя |
+| PATCH | `/api/users/me` | авторизованное обновление `full_name`/`name`, `phone`, `bio`, `telegram`, `avatar_url` |
+| POST | `/api/uploads` | авторизованный multipart `file`; только расширения `.jpg`/`.jpeg`, `.png`, `.webp` с соответствующими MIME и сигнатурой, до 5 MiB; возвращает `url` и `avatar_url` |
+| POST | `/api/auth/logout` | отзывает текущую сессию и удаляет cookie сессии; cookie доверенного устройства сохраняется для входа без OTP при совпадающем IP |
+
+Совместимые legacy-пути `/api/auth/otp/request`, `/api/auth/otp/verify`, `/api/auth/me`, `/api/auth/profile` и `/api/auth/avatar` остаются доступны. Seed-пользователи: `user@digital-hive.local` и `admin@digital-hive.local`. IP из `X-Forwarded-For` учитывается только от адресов в `TRUSTED_PROXY_IPS`; иначе используется IP соединения. Заголовок `X-Demo-Seed: true` может обойти авторизацию только для прямого loopback-запроса без forwarded IP, чтобы сохранить локальный сценарий наполнения демо.
+Trusted device хранит неизменный хеш device token отдельно от хеша текущего session token, идентификатор устройства, IP, user-agent и время последней активности. Logout очищает только session hash. Клиентский IP определяется из первого валидного IP в `X-Forwarded-For` только если адрес соединения есть в `TRUSTED_PROXY_IPS`; иначе используется адрес соединения. Объявление аренды создаётся только авторизованным пользователем; `owner_id` устанавливается сервером и не принимается от клиента. SQLite существующей базы мигрируется добавлением nullable `rentallisting.owner_id`.
+
+Для всех непубличных операций объявлений задайте секрет `RENTAL_MODERATOR_TOKEN` в окружении API. Без настроенного секрета или при неверном токене API отвечает `403`. Система не подтверждает владение пасекой, поэтому создание объявления не доказывает право собственности; отправка черновика на модерацию ограничена тем же доверенным токеном. Допустимы только переходы `draft` → `pending` → `approved|rejected`; повторный или недопустимый переход отвечает `409`. Новые объявления всегда создаются в `draft` и не видны в публичной выдаче.
 
 `POST /api/alerts/{id}/advice` использует OpenAI-совместимый `POST {LLM_BASE_URL}/chat/completions`.
 Конфигурация берётся только из переменных окружения `LLM_API_KEY`, `LLM_BASE_URL` и `LLM_MODEL`.

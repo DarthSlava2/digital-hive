@@ -13,6 +13,8 @@ from sqlmodel import Session, SQLModel, create_engine  # noqa: E402
 
 from app import db  # noqa: E402
 from app.main import app  # noqa: E402
+from app.models import User, TrustedDevice  # noqa: E402
+import hashlib  # noqa: E402
 
 
 @pytest.fixture()
@@ -27,6 +29,17 @@ def client():
 
     app.dependency_overrides[db.get_session] = _session
     with TestClient(app) as c:
+        token = "test-user-session"
+        with Session(engine) as session:
+            user = User(email="test@example.com", full_name="Test User")
+            session.add(user)
+            session.commit()
+            session.refresh(user)
+            session.add(TrustedDevice(user_id=user.id, device_token_hash=hashlib.sha256((token + "-device").encode()).hexdigest(), session_token_hash=hashlib.sha256(token.encode()).hexdigest(), ip_address="testclient"))
+            session.commit()
+            c.test_user_id = user.id
+        c.auth_headers = {"Authorization": f"Bearer {token}"}
+        c.headers.update(c.auth_headers)
         yield c
     app.dependency_overrides.clear()
 

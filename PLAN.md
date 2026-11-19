@@ -64,3 +64,8 @@
 ## Этап 8. Демо
 - [x] 8.1 Сценарий демо и сид-данные
 - [x] 8.2 E2E API + production HTTP HTML smoke на pytest; Windows/SQLite сборка и запуск, `.env.example`, `docs/deploy.md` — glm-5.3-flash + ведущий
+
+## Этап A2. Мульти-пасеки и карточки пасек
+- [x] Модели пасек и фотографий, владельцы и CRUD с проверкой доступа, карточка с галереей/сводкой ульев; API-контракт и тесты — Kimi + ведущий
+- [x] Контекст активной пасеки, переключение в сайдбаре и страницы управления/карточки с серверным хранением полей и фото — Gemini + ведущий
+- [x] Проверки интеграции: `pytest apps/api simulator -q` (131 passed), `npm run typecheck`, `npm run lint`, `npm run build`, `git diff --check`

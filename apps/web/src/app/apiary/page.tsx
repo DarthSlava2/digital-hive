@@ -76,14 +76,17 @@ export default function ApiaryPage() {
         setState("empty");
         return;
       }
-      void loadHives(String(items[0].id));
+      const stored = localStorage.getItem("digital-hive-selected-apiary") || "";
+      void loadHives(items.some((item) => String(item.id) === stored) ? stored : String(items[0].id));
     }).catch(() => {
       if (!cancelled) {
         setError("Не удалось загрузить список пасек.");
         setState("error");
       }
     });
-    return () => { cancelled = true; };
+    const changed = (event: Event) => { void loadHives(String((event as CustomEvent<number>).detail)); };
+    window.addEventListener("digital-hive-apiary-change", changed);
+    return () => { cancelled = true; window.removeEventListener("digital-hive-apiary-change", changed); };
   }, [loadHives]);
 
   const apiary = apiaries.find((item) => String(item.id) === selectedId);

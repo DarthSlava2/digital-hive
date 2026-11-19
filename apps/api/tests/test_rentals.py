@@ -7,7 +7,8 @@ from sqlmodel import SQLModel, create_engine
 
 
 def create_listing(client, hive):
-    return client.post("/api/rentals/listings", json={
+    headers = getattr(client, "auth_headers", {})
+    return client.post("/api/rentals/listings", headers=headers, json={
         "apiary_id": hive["apiary_id"], "hive_id": hive["id"],
         "title": "Hive for rent", "description": "Test apiary", "price_rub": 2500,
     })
@@ -42,11 +43,12 @@ def test_listing_lifecycle_and_public_visibility(client, hive, monkeypatch):
 
 def test_listing_validates_apiary_hive_relationship_and_content(client, hive):
     payload = {"apiary_id": hive["apiary_id"], "hive_id": hive["id"], "title": "T", "price_rub": 100}
-    assert client.post("/api/rentals/listings", json=payload | {"apiary_id": 999}).status_code == 404
+    headers = client.auth_headers
+    assert client.post("/api/rentals/listings", headers=headers, json=payload | {"apiary_id": 999}).status_code == 404
     other = client.post("/api/apiaries", json={"name": "Other", "region": "Region", "lat": 0, "lon": 0}).json()
-    assert client.post("/api/rentals/listings", json=payload | {"apiary_id": other["id"]}).status_code == 422
-    assert client.post("/api/rentals/listings", json=payload | {"title": "  "}).status_code == 422
-    assert client.post("/api/rentals/listings", json=payload | {"price_rub": -1}).status_code == 422
+    assert client.post("/api/rentals/listings", headers=headers, json=payload | {"apiary_id": other["id"]}).status_code == 422
+    assert client.post("/api/rentals/listings", headers=headers, json=payload | {"title": "  "}).status_code == 422
+    assert client.post("/api/rentals/listings", headers=headers, json=payload | {"price_rub": -1}).status_code == 422
 
 
 def test_listing_not_found_and_moderator_unconfigured(client):

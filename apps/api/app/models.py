@@ -9,15 +9,86 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+class User(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    email: str = Field(index=True, unique=True)
+    full_name: str
+    bio: Optional[str] = None
+    phone: Optional[str] = None
+    telegram: Optional[str] = None
+    avatar_url: Optional[str] = None
+    role: str = "user"
+    is_blocked: bool = False
+    block_reason: Optional[str] = None
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class TrustedDevice(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    device_token_hash: str = Field(index=True)
+    session_token_hash: str = Field(default="", index=True)
+    device_id: str = ""
+    ip_address: str
+    user_agent: str = ""
+    last_seen_at: datetime = Field(default_factory=utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class AuthOtpCode(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    email: str = Field(index=True)
+    code_hash: str
+    expires_at: datetime
+    attempts: int = 0
+    used: bool = False
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 class ApiaryCreate(SQLModel):
     name: str
-    region: str
+    region: str = ""
     lat: float = Field(ge=-90, le=90)
     lon: float = Field(ge=-180, le=180)
+    address: Optional[str] = None
+    description: Optional[str] = None
+    honey_plants: list[str] = Field(default_factory=list, sa_column=Column(JSON))
+    contacts: dict = Field(default_factory=dict, sa_column=Column(JSON))
 
 
 class Apiary(ApiaryCreate, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
+    owner_id: Optional[int] = Field(default=None, foreign_key="user.id", index=True)
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class ApiaryUpdate(SQLModel):
+    name: Optional[str] = None
+    region: Optional[str] = None
+    lat: Optional[float] = Field(default=None, ge=-90, le=90)
+    lon: Optional[float] = Field(default=None, ge=-180, le=180)
+    address: Optional[str] = None
+    description: Optional[str] = None
+    honey_plants: Optional[list[str]] = None
+    contacts: Optional[dict] = None
+
+
+class ApiaryPhoto(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    apiary_id: int = Field(foreign_key="apiary.id", index=True)
+    url: str
+    title: str = ""
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class ApiaryPhotoCreate(SQLModel):
+    url: str = Field(min_length=1, max_length=2048)
+    title: str = Field(default="", max_length=200)
+
+
+class ApiaryPhotoUpdate(SQLModel):
+    url: Optional[str] = Field(default=None, min_length=1, max_length=2048)
+    title: Optional[str] = Field(default=None, max_length=200)
 
 
 class HiveCreate(SQLModel):
@@ -158,6 +229,7 @@ class PesticideField(SQLModel, table=True):
 
 class RentalListing(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
+    owner_id: Optional[int] = Field(default=None, foreign_key="user.id", index=True)
     apiary_id: int = Field(foreign_key="apiary.id", index=True)
     hive_id: int = Field(foreign_key="hive.id")
     title: str

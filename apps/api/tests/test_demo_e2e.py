@@ -14,6 +14,8 @@ from conftest import make_reading
 
 
 def test_monitoring_demo_workflow(client, monkeypatch):
+    client.headers.pop("Authorization", None)
+    client.headers["X-Demo-Seed"] = "true"
     apiary = client.post(
         "/api/apiaries",
         json={"name": "Демо-пасека", "region": "Башкортостан", "lat": 54.7, "lon": 55.9},
@@ -104,6 +106,7 @@ def test_rental_cabinet_and_mercury_demo_workflow(client, monkeypatch):
     hive = client.post("/api/hives", json={"apiary_id": apiary["id"], "number": 7}).json()
     listing = client.post(
         "/api/rentals/listings",
+        headers=client.auth_headers,
         json={
             "apiary_id": apiary["id"],
             "hive_id": hive["id"],
