@@ -168,7 +168,7 @@ STT использует `faster-whisper`, загружаемый лениво �
 LLM берёт ключ и endpoint только из `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` и возвращает JSON с `kind` (`inspection|feeding|treatment|auto|note`), `text` (1–4000 символов) и объектом `data`. Записывается только прошедший валидацию объект журнала; других действий по тексту LLM не выполняется.
 ### Worker portal and payroll
 
-The standalone worker portal is `apps/worker-web` (default URL `http://localhost:3002`). It is linked to the owner application through the API and uses a separate `digital-hive-worker-token` browser token.
+The standalone worker portal is `apps/worker-web` (default URL `http://localhost:3002`). It is linked to the owner application through the API and uses a separate `digital-hive-worker-token` browser token. The Windows `start-site.bat` launcher binds the API and both web servers to `0.0.0.0` for use by phones on the same LAN, discovers the computer's LAN IPv4 for frontend API/portal URLs, and the API CORS policy allows private IPv4 origins on the owner/worker site ports.
 
 | Method | Route | Contract |
 |---|---|---|

@@ -10,6 +10,11 @@ if exist "%ROOT%.env" (
     set "RENTAL_MODERATOR_TOKEN=REDACTED"
 )
 
+for /f "usebackq delims=" %%I in (`"%ROOT%.venv\Scripts\python.exe" -c "import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.connect(('192.0.2.1',80)); print(s.getsockname()[0]); s.close()"`) do set "LAN_IP=%%I"
+if not defined LAN_IP set "LAN_IP=127.0.0.1"
+set "NEXT_PUBLIC_API_BASE_URL=http://%LAN_IP%:8000"
+set "NEXT_PUBLIC_WORKER_PORTAL_URL=http://%LAN_IP%:3002"
+
 if not exist "%ROOT%.venv\Scripts\python.exe" (
     echo Python virtual environment not found at .venv.
     echo Create it and install apps/api/requirements.txt before starting.
@@ -33,7 +38,7 @@ if defined API_READY (
 ) else (
     set "API_REUSED="
     echo Starting API at http://127.0.0.1:8000/docs
-    start "Digital Hive API" cmd /k "cd /d ""%ROOT%"" && ""%ROOT%.venv\Scripts\python.exe"" -m uvicorn app.main:app --app-dir ""%ROOT%apps\api"""
+    start "Digital Hive API" cmd /k "cd /d ""%ROOT%"" && ""%ROOT%.venv\Scripts\python.exe"" -m uvicorn app.main:app --host 0.0.0.0 --app-dir ""%ROOT%apps\api"""
     echo Waiting for API startup...
 )
 
@@ -87,10 +92,10 @@ if not exist "node_modules" (
 )
 
 echo Starting the website at http://localhost:3000
-start "Digital Hive Worker Portal" cmd /k "cd /d ""%ROOT%apps\worker-web"" && npm.cmd run dev -- -p 3002"
+start "Digital Hive Worker Portal" cmd /k "cd /d ""%ROOT%apps\worker-web"" && npm.cmd run dev -- -H 0.0.0.0 -p 3002"
 echo Starting the worker portal at http://localhost:3002
 cd /d "%ROOT%apps\web"
-call npm.cmd run dev -- -p 3000
+call npm.cmd run dev -- -H 0.0.0.0 -p 3000
 if errorlevel 1 (
     echo The website stopped with an error.
     pause

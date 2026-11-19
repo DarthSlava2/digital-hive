@@ -116,6 +116,15 @@ def test_auth_email_sender_uses_smtp_starttls(monkeypatch):
     rental_email.send_verification_code("recipient@example.com", "654321")
 
 
+def test_cors_allows_private_lan_frontends_only(client):
+    local = client.get("/api/health", headers={"Origin": "http://192.168.1.23:3000"})
+    public = client.get("/api/health", headers={"Origin": "http://203.0.113.23:3000"})
+
+    assert local.headers.get("access-control-allow-origin") == "http://192.168.1.23:3000"
+    assert local.headers.get("access-control-allow-credentials") == "true"
+    assert "access-control-allow-origin" not in public.headers
+
+
 def test_legacy_account_can_set_password_after_email_verification(client, monkeypatch):
     client.headers.pop("Authorization", None)
     sent = []
