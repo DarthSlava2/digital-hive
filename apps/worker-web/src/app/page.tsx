@@ -59,7 +59,53 @@ export default function WorkerPortal() {
   async function signIn(event: FormEvent) { event.preventDefault(); setBusy(true); setNotice(""); const response = await request("/api/auth/worker", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ login, password }) }, false); const result = await response.json().catch(() => null) as { access_token?: string } | null; if (!response.ok || !result?.access_token) setNotice("Неверный логин или пароль."); else { setToken(result.access_token); localStorage.setItem(TOKEN_KEY, result.access_token); await loadDashboard(result.access_token); } setBusy(false); }
   async function updateTask(task: Task, status: "in_progress" | "done") { const response = await request(`/api/workers/tasks/${task.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status }) }); if (response.ok) setData((current) => current ? { ...current, tasks: current.tasks.map((item) => item.id === task.id ? { ...item, status, done: status === "done" } : item) } : current); else setNotice("Не удалось обновить задачу."); }
   async function copyCode() { await navigator.clipboard.writeText(inviteCode); setCopied(true); window.setTimeout(() => setCopied(false), 1500); }
-  async function enablePush() { if (!("serviceWorker" in navigator) || !("PushManager" in window)) { setNotice("Браузер не поддерживает push уведомления."); return; } const permission = await Notification.requestPermission(); if (permission !== "granted") { setNotice("Разрешите уведомления в настройках браузера."); return; } const keyResponse = await fetch(`${API}/api/push/public-key`); const { public_key: publicKey } = await keyResponse.json() as { public_key: string }; if (!publicKey) { setNotice("Push уведомления не настроены на сервере."); return; } const registration = await navigator.serviceWorker.register("/sw.js"); const subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(publicKey) }); const response = await request("/api/push/subscriptions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(subscription.toJSON()) }); if (!response.ok) { setNotice("Не удалось подключить push уведомления."); return; } setPushEnabled(true); setNotice("Push уведомления включены."); }
+  async function enablePush() {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+      setNotice("Этот браузер не поддерживает push уведомления.");
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission !== "granted") {
+        setNotice("Разрешите уведомления в настройках браузера.");
+        return;
+      }
+
+      const keyResponse = await fetch(`${API}/api/push/public-key`);
+      if (!keyResponse.ok) throw new Error("Не удалось получить настройки push уведомлений.");
+      const { public_key: publicKey } = await keyResponse.json() as { public_key: string };
+      if (!publicKey) {
+        setNotice("Push уведомления не настроены на сервере.");
+        return;
+      }
+
+      await navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.ready;
+      let subscription = await registration.pushManager.getSubscription();
+      if (!subscription) {
+        subscription = await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(publicKey),
+        });
+      }
+
+      const response = await request("/api/push/subscriptions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(subscription.toJSON()),
+      });
+      if (!response.ok) throw new Error("Не удалось сохранить подписку на push уведомления.");
+      setPushEnabled(true);
+      setNotice("Push уведомления включены.");
+    } catch (error) {
+      console.error("Push subscription failed", error);
+      setNotice("Не удалось включить push уведомления. Проверьте разрешение браузера и повторите попытку.");
+    } finally {
+      setBusy(false);
+    }
+  }
   async function saveProfile(event: FormEvent) { event.preventDefault(); setBusy(true); const response = await request("/api/worker-portal/me", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...profile, password: profile.password || null, avatar_url: profile.avatar_url || null }) }); setBusy(false); if (response.ok) { setNotice("Настройки профиля сохранены."); setProfile((value) => ({ ...value, password: "" })); setSettingsOpen(false); await loadDashboard(); } else setNotice("Не удалось сохранить настройки профиля."); }
   async function uploadAvatar(file?: File) { if (!file) return; const form = new FormData(); form.set("file", file); const response = await request("/api/uploads", { method: "POST", body: form }); if (!response.ok) { setNotice("Не удалось загрузить фото."); return; } const result = await response.json() as { url: string }; setProfile((value) => ({ ...value, avatar_url: result.url })); }
   function logout() { localStorage.removeItem(TOKEN_KEY); setToken(""); setData(null); setMode("login"); }
