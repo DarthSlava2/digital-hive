@@ -30,7 +30,7 @@ if errorlevel 1 (
 )
 
 set "API_READY="
-"%ROOT%.venv\Scripts\python.exe" -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=2)" >nul 2>nul && set "API_READY=1"
+"%ROOT%.venv\Scripts\python.exe" -c "import urllib.request; urllib.request.urlopen('http://%LAN_IP%:8000/api/health', timeout=2)" >nul 2>nul && set "API_READY=1"
 
 if defined API_READY (
     set "API_REUSED=1"
@@ -44,15 +44,15 @@ if defined API_READY (
 
 if not defined API_READY (
 for /l %%i in (1,1,30) do (
-    "%ROOT%.venv\Scripts\python.exe" -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=1)" >nul 2>nul && set "API_READY=1" && goto api_ready
+    "%ROOT%.venv\Scripts\python.exe" -c "import urllib.request; urllib.request.urlopen('http://%LAN_IP%:8000/api/health', timeout=1)" >nul 2>nul && set "API_READY=1" && goto api_ready
     timeout /t 1 /nobreak >nul
 )
 )
 
 :api_ready
 if not defined API_READY (
-    echo API is unavailable at http://127.0.0.1:8000.
-    echo Port 8000 may be occupied by another program. Close it or free the port, then retry.
+    echo API is unavailable on this computer's LAN address: http://%LAN_IP%:8000.
+    echo Stop any API process bound only to localhost or occupying port 8000, then retry.
     pause
     exit /b 1
 )
