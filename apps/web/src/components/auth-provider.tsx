@@ -6,7 +6,7 @@ const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").re
 const DEVICE_KEY = "digital-hive-device-token";
 const TOKEN_KEY = "digital-hive-access-token";
 
-export type UserProfile = { id: number; email: string; name: string; full_name?: string; phone?: string | null; avatar_url?: string | null };
+export type UserProfile = { id: number; email: string; name: string; full_name?: string; phone?: string | null; avatar_url?: string | null; role?: string };
 type AuthContextValue = { user: UserProfile | null; loading: boolean; token: string | null; refresh: () => Promise<void>; login: (token: string, user?: UserProfile) => Promise<void>; logout: () => Promise<void>; request: (path: string, init?: RequestInit) => Promise<Response> };
 const AuthContext = createContext<AuthContextValue | null>(null);
 

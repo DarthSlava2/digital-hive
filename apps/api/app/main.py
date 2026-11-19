@@ -24,7 +24,7 @@ from .analytics.alerts import evaluate
 from .analytics.happiness import happiness_index
 from .db import get_session, init_db
 from .llm import LLMConfigurationError, LLMProviderError, generate_advice, structure_voice_journal
-from .models import Alert, Apiary, ApiaryCreate, ApiaryUpdate, ApiaryPhoto, ApiaryPhotoCreate, ApiaryPhotoUpdate, Hive, HiveCreate, HiveDevice, HiveDeviceCreate, HiveMedia, HiveMediaCreate, HiveProfileUpdate, JournalEntry, JournalEntryCreate, PesticideField, Reading, ReadingIn, RentalEmailAccess, RentalEmailOrder, RentalListing, Task, TaskCreate, User, TrustedDevice, AuthOtpCode
+from .models import Alert, Apiary, ApiaryCreate, ApiaryUpdate, ApiaryPhoto, ApiaryPhotoCreate, ApiaryPhotoUpdate, Hive, HiveCreate, HiveDevice, HiveDeviceCreate, HiveMedia, HiveMediaCreate, HiveProfileUpdate, JournalEntry, JournalEntryCreate, PesticideField, Reading, ReadingIn, RentalEmailAccess, RentalEmailOrder, RentalListing, RentalListingPhoto, RentalReview, RentalReviewPhoto, UserReport, Task, TaskCreate, User, TrustedDevice, AuthOtpCode
 from .rental_email import RentalEmailConfigurationError, digest, matches, new_code, new_token, send_verification_code
 from .weather import WeatherProviderError, get_weather
 from .voice import STTConfigurationError, STTProviderError, transcribe_audio
@@ -128,6 +128,18 @@ def current_user(
     raise HTTPException(401, "invalid session" if token else "authentication required")
 
 
+def require_active_user(user: User = Depends(current_user)) -> User:
+    if user.is_blocked:
+        raise HTTPException(403, user.block_reason or "account is blocked")
+    return user
+
+
+def require_admin(user: User = Depends(require_active_user)) -> User:
+    if user.role != "admin":
+        raise HTTPException(403, "admin access required")
+    return user
+
+
 def _normalize_email(value: str) -> str:
     email = value.strip().lower()
     if len(email) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
@@ -158,15 +170,71 @@ def _utc(dt: datetime) -> datetime:
 
 
 class RentalListingCreate(BaseModel):
-    apiary_id: int
-    hive_id: int
+    apiary_id: int | None = None
+    hive_id: int | None = None
     title: str = Field(min_length=1, max_length=160)
     description: str = Field(default="", max_length=4000)
-    price_rub: int = Field(ge=0)
+    price_rub: int = Field(default=0, ge=0)
+    terms: str | None = Field(default=None, max_length=2000)
+    address: str | None = Field(default=None, max_length=300)
+    price_per_day: float | None = Field(default=None, ge=0)
+    price_info: str | None = Field(default=None, max_length=300)
+    hives_available: int = Field(default=1, ge=1, le=10000)
+    photo_urls: list[str] = Field(default_factory=list, max_length=12)
+
+
+class RentalListingUpdate(BaseModel):
+    apiary_id: int | None = None
+    hive_id: int | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=160)
+    description: str | None = Field(default=None, max_length=4000)
+    terms: str | None = Field(default=None, max_length=2000)
+    address: str | None = Field(default=None, max_length=300)
+    price_rub: int | None = Field(default=None, ge=0)
+    price_per_day: float | None = Field(default=None, ge=0)
+    price_info: str | None = Field(default=None, max_length=300)
+    hives_available: int | None = Field(default=None, ge=1, le=10000)
+
+
+class PhotoCreate(BaseModel):
+    url: str = Field(min_length=1, max_length=2048)
+    caption: str | None = Field(default=None, max_length=200)
+
+
+class ReviewCreate(BaseModel):
+    rating: int = Field(ge=1, le=5)
+    comment: str = Field(min_length=1, max_length=4000)
+    photo_urls: list[str] = Field(default_factory=list, max_length=12)
+
+
+class ReportCreate(BaseModel):
+    target_user_id: int
+    listing_id: int | None = None
+    reason: Literal["fraud", "fake_info", "spam", "terms_violation", "other"]
+    description: str = Field(min_length=1, max_length=4000)
 
 
 class RentalModeration(BaseModel):
     status: Literal["approved", "rejected"]
+    comment: str | None = Field(default=None, max_length=2000)
+
+
+class AdminBookingUpdate(BaseModel):
+    status: Literal["new", "paid", "active", "finished"]
+
+
+class AdminReportUpdate(BaseModel):
+    status: Literal["resolved", "rejected"]
+    admin_note: str | None = Field(default=None, max_length=2000)
+    block_target_user: bool = False
+    block_reason: str | None = Field(default=None, max_length=1000)
+    block_target_user: bool = False
+    block_reason: str | None = Field(default=None, max_length=1000)
+
+
+class AdminUserUpdate(BaseModel):
+    is_blocked: bool
+    block_reason: str | None = Field(default=None, max_length=1000)
 
 
 class RentalOrderCreate(BaseModel):
@@ -231,16 +299,37 @@ class MercuryVSDRequest(BaseModel):
 
 
 def _listing_payload(listing: RentalListing) -> dict:
-    return listing.model_dump()
+    return listing.model_dump() | {"status": listing.status}
 
 
-def _public_listing_payload(listing: RentalListing, apiary: Apiary, hive: Hive) -> dict:
+def _public_listing_payload(listing: RentalListing, apiary: Apiary, hive: Hive, s: Session | None = None) -> dict:
+    owner = s.get(User, listing.owner_id) if s and listing.owner_id else None
+    photos = s.exec(select(RentalListingPhoto).where(RentalListingPhoto.listing_id == listing.id).order_by(RentalListingPhoto.id)).all() if s else []
     return {
+        "id": listing.id,
         "id": listing.id, "apiary_id": apiary.id, "apiary_name": apiary.name,
         "region": apiary.region, "latitude": apiary.lat, "longitude": apiary.lon,
         "hive_id": hive.id, "hive_number": hive.number, "title": listing.title,
         "description": listing.description, "price_rub": listing.price_rub,
+        "terms": listing.terms, "address": listing.address or apiary.address,
+        "price_per_day": listing.price_per_day if hasattr(listing, "price_per_day") else None,
+        "price_info": listing.price_info, "hives_available": listing.hives_available,
+        "rating_avg": listing.rating_avg, "reviews_count": listing.reviews_count,
+        "photos": [photo.model_dump() for photo in photos],
+        "owner": {"id": owner.id, "full_name": owner.full_name, "avatar_url": owner.avatar_url, "bio": owner.bio} if owner else None,
+        "apiary": {"id": apiary.id, "name": apiary.name, "honey_plants": apiary.honey_plants},
+        "moderation_status": listing.status, "moderation_comment": listing.moderation_comment,
     }
+
+
+def optional_user(request: Request, authorization: str | None = Header(None), dh_session: str | None = Cookie(None), s: Session = SessionDep) -> User | None:
+    token = dh_session or request.cookies.get("dh_session")
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization[7:].strip()
+    if not token:
+        return None
+    device = s.exec(select(TrustedDevice).where(TrustedDevice.session_token_hash == digest(token))).first()
+    return s.get(User, device.user_id) if device else None
 
 
 def _moderator_required(x_moderator_token: str | None) -> None:
@@ -340,12 +429,12 @@ def verify_auth_otp(data: AuthOtpVerify, request: Request, response: Response, x
 
 
 @app.get("/api/auth/me")
-def auth_me(request: Request, user: User = Depends(current_user)):
+def auth_me(request: Request, user: User = Depends(require_active_user)):
     return {**_user_payload(user), **({"access_token": request.state.auth_session_token} if hasattr(request.state, "auth_session_token") else {})}
 
 
 @app.get("/api/users/me")
-def users_me(request: Request, user: User = Depends(current_user)):
+def users_me(request: Request, user: User = Depends(require_active_user)):
     return {**_user_payload(user), **({"access_token": request.state.auth_session_token} if hasattr(request.state, "auth_session_token") else {})}
 
 
@@ -354,12 +443,18 @@ def public_user(user_id: int, s: Session = SessionDep):
     user = s.get(User, user_id)
     if not user:
         raise HTTPException(404, "user not found")
-    return {key: _user_payload(user)[key] for key in ("id", "full_name", "bio", "avatar_url", "role", "created_at")}
+    listings = s.exec(select(RentalListing).where(RentalListing.owner_id == user_id, RentalListing.status == "approved")).all()
+    cards = []
+    for listing in listings:
+        apiary, hive = s.get(Apiary, listing.apiary_id), s.get(Hive, listing.hive_id)
+        if apiary and hive:
+            cards.append(_public_listing_payload(listing, apiary, hive, s))
+    return {key: _user_payload(user)[key] for key in ("id", "full_name", "bio", "avatar_url", "role", "created_at")} | {"listings": cards}
 
 
 @app.patch("/api/auth/profile")
 @app.patch("/api/users/me")
-def update_auth_profile(data: ProfilePatch, user: User = Depends(current_user), s: Session = SessionDep):
+def update_auth_profile(data: ProfilePatch, user: User = Depends(require_active_user), s: Session = SessionDep):
     if user.is_blocked:
         raise HTTPException(403, user.block_reason or "account is blocked")
     for key, value in data.model_dump(exclude_unset=True).items():
@@ -374,7 +469,7 @@ def update_auth_profile(data: ProfilePatch, user: User = Depends(current_user), 
 
 @app.post("/api/auth/avatar")
 @app.post("/api/uploads")
-async def upload_auth_avatar(file: UploadFile = File(...), user: User = Depends(current_user), s: Session = SessionDep):
+async def upload_auth_avatar(file: UploadFile = File(...), user: User = Depends(require_active_user), s: Session = SessionDep):
     if user.is_blocked:
         raise HTTPException(403, user.block_reason or "account is blocked")
     allowed = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
@@ -516,7 +611,8 @@ def download_demo_mercury_vsd(document_id: str):
 
 @app.get("/api/rentals/listings")
 def list_rental_listings(
-    status: Optional[str] = None, x_moderator_token: str | None = Header(None), s: Session = SessionDep,
+    status: Optional[str] = None, region: str | None = None, min_rating: float = 0,
+    q: str | None = None, x_moderator_token: str | None = Header(None), s: Session = SessionDep,
 ):
     query = select(RentalListing).order_by(RentalListing.id.desc())
     if status is not None:
@@ -526,19 +622,32 @@ def list_rental_listings(
         query = query.where(RentalListing.status == status)
     else:
         query = query.where(RentalListing.status == "approved")
-    return [_listing_payload(item) for item in s.exec(query).all()]
+    listings = s.exec(query).all()
+    if region:
+        listings = [item for item in listings if region.casefold() in ((s.get(Apiary, item.apiary_id).region if item.apiary_id and s.get(Apiary, item.apiary_id) else "").casefold())]
+    if min_rating:
+        listings = [item for item in listings if item.rating_avg >= min_rating]
+    if q:
+        term = q.casefold()
+        listings = [item for item in listings if term in item.title.casefold() or term in item.description.casefold()]
+    return [_public_listing_payload(item, s.get(Apiary, item.apiary_id), s.get(Hive, item.hive_id), s) for item in listings if s.get(Apiary, item.apiary_id) and s.get(Hive, item.hive_id)]
+
+
+@app.get("/api/rentals/listings/my")
+def my_rental_listings(user: User = Depends(require_active_user), s: Session = SessionDep):
+    return [_listing_payload(item) | {"moderation_status": item.status, "photos": [p.model_dump() for p in s.exec(select(RentalListingPhoto).where(RentalListingPhoto.listing_id == item.id)).all()]} for item in s.exec(select(RentalListing).where(RentalListing.owner_id == user.id).order_by(RentalListing.id.desc())).all()]
 
 
 @app.get("/api/rentals/listings/{listing_id}")
-def get_rental_listing(listing_id: int, s: Session = SessionDep):
+def get_rental_listing(listing_id: int, user: User | None = Depends(optional_user), s: Session = SessionDep):
     listing = s.get(RentalListing, listing_id)
-    if not listing or listing.status != "approved":
+    if not listing or (listing.status != "approved" and (not user or (user.id != listing.owner_id and user.role != "admin"))):
         raise HTTPException(404, "listing not found")
     apiary = s.get(Apiary, listing.apiary_id)
     hive = s.get(Hive, listing.hive_id)
     if not apiary or not hive or hive.apiary_id != apiary.id:
         raise HTTPException(404, "listing not found")
-    return _public_listing_payload(listing, apiary, hive)
+    return _public_listing_payload(listing, apiary, hive, s)
 
 
 @app.post("/api/rentals/listings/{listing_id}/orders", status_code=201)
@@ -725,24 +834,159 @@ def list_renter_orders(authorization: str | None = Header(None), s: Session = Se
     return result
 
 @app.post("/api/rentals/listings", status_code=201)
-def create_rental_listing(data: RentalListingCreate, user: User = Depends(current_user), s: Session = SessionDep):
+def create_rental_listing(data: RentalListingCreate, user: User = Depends(require_active_user), s: Session = SessionDep):
     title = data.title.strip()
     if not title or len(title) > 160:
         raise HTTPException(422, "title must contain 1 to 160 characters")
-    apiary = s.get(Apiary, data.apiary_id)
-    if not apiary:
+    apiary = s.get(Apiary, data.apiary_id) if data.apiary_id else None
+    if data.apiary_id and not apiary:
         raise HTTPException(404, "apiary not found")
-    hive = s.get(Hive, data.hive_id)
-    if not hive or hive.apiary_id != apiary.id:
+    hive = s.get(Hive, data.hive_id) if data.hive_id else None
+    if data.hive_id and (not hive or not apiary or hive.apiary_id != apiary.id):
         raise HTTPException(422, "hive does not belong to apiary")
+    if not apiary:
+        apiary = s.exec(select(Apiary).where(Apiary.owner_id == user.id).order_by(Apiary.id)).first()
+        if not apiary:
+            raise HTTPException(422, "an owned apiary is required")
+    if not hive:
+        hive = s.exec(select(Hive).where(Hive.apiary_id == apiary.id).order_by(Hive.number)).first()
+    if not hive:
+        raise HTTPException(422, "an apiary with at least one hive is required")
     listing = RentalListing(
         apiary_id=apiary.id, hive_id=hive.id, owner_id=user.id, title=title,
         description=data.description.strip(), price_rub=data.price_rub,
+        price_per_day=data.price_per_day, terms=data.terms, address=data.address,
+        price_info=data.price_info, hives_available=data.hives_available,
+        status="pending" if data.photo_urls or data.terms is not None or data.price_per_day is not None else "draft",
     )
     s.add(listing)
     s.commit()
     s.refresh(listing)
+    for url in data.photo_urls:
+        s.add(RentalListingPhoto(listing_id=listing.id, url=url))
+    s.commit()
+    return _listing_payload(listing) | {"id": listing.id, "moderation_status": listing.status, "photos": [p.model_dump() for p in s.exec(select(RentalListingPhoto).where(RentalListingPhoto.listing_id == listing.id)).all()]}
+
+
+def owned_listing(listing_id: int, user: User, s: Session) -> RentalListing:
+    listing = s.get(RentalListing, listing_id)
+    if not listing:
+        raise HTTPException(404, "listing not found")
+    if listing.owner_id != user.id and user.role != "admin":
+        raise HTTPException(403, "listing access denied")
+    return listing
+
+
+@app.patch("/api/rentals/listings/{listing_id}")
+def update_rental_listing(listing_id: int, data: RentalListingUpdate, user: User = Depends(require_active_user), s: Session = SessionDep):
+    listing = owned_listing(listing_id, user, s)
+    changes = data.model_dump(exclude_unset=True)
+    for key, value in changes.items():
+        setattr(listing, key, value)
+    if changes and user.role != "admin":
+        listing.status = "pending"
+    s.add(listing)
+    s.commit()
+    s.refresh(listing)
     return _listing_payload(listing)
+
+
+@app.delete("/api/rentals/listings/{listing_id}", status_code=204)
+def delete_rental_listing(listing_id: int, user: User = Depends(require_active_user), s: Session = SessionDep):
+    listing = owned_listing(listing_id, user, s)
+    for photo in s.exec(select(RentalListingPhoto).where(RentalListingPhoto.listing_id == listing_id)).all():
+        s.delete(photo)
+    s.delete(listing)
+    s.commit()
+
+
+@app.post("/api/rentals/listings/{listing_id}/photos", status_code=201)
+def add_listing_photo(listing_id: int, data: PhotoCreate, user: User = Depends(require_active_user), s: Session = SessionDep):
+    owned_listing(listing_id, user, s)
+    photo = RentalListingPhoto(listing_id=listing_id, url=data.url, caption=data.caption)
+    s.add(photo)
+    s.commit()
+    s.refresh(photo)
+    return photo
+
+
+@app.delete("/api/rentals/listings/{listing_id}/photos/{photo_id}", status_code=204)
+def delete_listing_photo(listing_id: int, photo_id: int, user: User = Depends(require_active_user), s: Session = SessionDep):
+    owned_listing(listing_id, user, s)
+    photo = s.get(RentalListingPhoto, photo_id)
+    if not photo or photo.listing_id != listing_id:
+        raise HTTPException(404, "photo not found")
+    s.delete(photo)
+    s.commit()
+
+
+@app.get("/api/rentals/listings/{listing_id}/reviews")
+def list_listing_reviews(listing_id: int, s: Session = SessionDep):
+    if not s.get(RentalListing, listing_id):
+        raise HTTPException(404, "listing not found")
+    reviews = s.exec(select(RentalReview).where(RentalReview.listing_id == listing_id).order_by(RentalReview.created_at.desc())).all()
+    result = []
+    for review in reviews:
+        author = s.get(User, review.author_id)
+        photos = s.exec(select(RentalReviewPhoto).where(RentalReviewPhoto.review_id == review.id)).all()
+        result.append({**review.model_dump(), "author": {"id": author.id, "full_name": author.full_name, "avatar_url": author.avatar_url} if author else None, "photos": [p.url for p in photos]})
+    return result
+
+
+def refresh_listing_rating(listing: RentalListing, s: Session) -> None:
+    reviews = s.exec(select(RentalReview).where(RentalReview.listing_id == listing.id)).all()
+    listing.reviews_count = len(reviews)
+    listing.rating_avg = round(sum(review.rating for review in reviews) / len(reviews), 2) if reviews else 0.0
+    s.add(listing)
+
+
+@app.post("/api/rentals/listings/{listing_id}/reviews", status_code=201)
+def create_listing_review(listing_id: int, data: ReviewCreate, user: User = Depends(require_active_user), s: Session = SessionDep):
+    listing = s.get(RentalListing, listing_id)
+    if not listing or listing.status != "approved":
+        raise HTTPException(404, "listing not found")
+    if listing.owner_id == user.id:
+        raise HTTPException(400, "cannot review your own listing")
+    review = RentalReview(listing_id=listing_id, author_id=user.id, rating=data.rating, comment=data.comment.strip())
+    s.add(review)
+    s.flush()
+    for url in data.photo_urls:
+        s.add(RentalReviewPhoto(review_id=review.id, url=url))
+    refresh_listing_rating(listing, s)
+    s.commit()
+    s.refresh(review)
+    return {**review.model_dump(), "photos": data.photo_urls, "author": {"id": user.id, "full_name": user.full_name, "avatar_url": user.avatar_url}}
+
+
+@app.delete("/api/rentals/reviews/{review_id}", status_code=204)
+def delete_listing_review(review_id: int, user: User = Depends(require_active_user), s: Session = SessionDep):
+    review = s.get(RentalReview, review_id)
+    if not review:
+        raise HTTPException(404, "review not found")
+    if review.author_id != user.id and user.role != "admin":
+        raise HTTPException(403, "review access denied")
+    listing = s.get(RentalListing, review.listing_id)
+    for photo in s.exec(select(RentalReviewPhoto).where(RentalReviewPhoto.review_id == review_id)).all():
+        s.delete(photo)
+    s.delete(review)
+    if listing:
+        refresh_listing_rating(listing, s)
+    s.commit()
+
+
+@app.post("/api/reports", status_code=201)
+def create_user_report(data: ReportCreate, user: User = Depends(require_active_user), s: Session = SessionDep):
+    if data.target_user_id == user.id:
+        raise HTTPException(400, "cannot report yourself")
+    if not s.get(User, data.target_user_id):
+        raise HTTPException(404, "target user not found")
+    if data.listing_id is not None and not s.get(RentalListing, data.listing_id):
+        raise HTTPException(404, "listing not found")
+    report = UserReport(reporter_id=user.id, **data.model_dump())
+    s.add(report)
+    s.commit()
+    s.refresh(report)
+    return report
 
 
 @app.post("/api/rentals/listings/{listing_id}/submit")
@@ -773,10 +1017,134 @@ def moderate_rental_listing(
     if listing.status != "pending":
         raise HTTPException(409, "only pending listings can be moderated")
     listing.status = data.status
+    listing.moderation_comment = data.comment
     s.add(listing)
     s.commit()
     s.refresh(listing)
     return _listing_payload(listing)
+
+
+def _admin_booking_payload(order: RentalEmailOrder, s: Session) -> dict:
+    listing = s.get(RentalListing, order.listing_id)
+    renter = order.renter_email
+    return {"id": order.id, "listing_id": order.listing_id, "listing_title": listing.title if listing else None,
+            "renter_name": order.renter_name, "renter_email": renter, "status": order.status,
+            "created_at": order.created_at}
+
+
+@app.get("/api/admin/stats")
+def admin_stats(_: User = Depends(require_admin), s: Session = SessionDep):
+    return {
+        "users": s.exec(select(User)).all().__len__(),
+        "blocked_users": len(s.exec(select(User).where(User.is_blocked == True)).all()),  # noqa: E712
+        "listings": len(s.exec(select(RentalListing)).all()),
+        "pending_listings": len(s.exec(select(RentalListing).where(RentalListing.status == "pending")).all()),
+        "bookings": len(s.exec(select(RentalEmailOrder)).all()),
+        "open_reports": len(s.exec(select(UserReport).where(UserReport.status == "open")).all()),
+    }
+
+
+@app.get("/api/admin/listings")
+def admin_listings(status: str | None = None, _: User = Depends(require_admin), s: Session = SessionDep):
+    if status is not None and status not in {"draft", "pending", "approved", "rejected"}:
+        raise HTTPException(422, "invalid listing status")
+    query = select(RentalListing).order_by(RentalListing.created_at.desc(), RentalListing.id.desc())
+    if status:
+        query = query.where(RentalListing.status == status)
+    return [_listing_payload(item) | {"owner": _user_payload(s.get(User, item.owner_id)) if item.owner_id and s.get(User, item.owner_id) else None}
+            for item in s.exec(query).all()]
+
+
+@app.patch("/api/admin/listings/{listing_id}")
+def admin_moderate_listing(listing_id: int, data: RentalModeration, _: User = Depends(require_admin), s: Session = SessionDep):
+    listing = s.get(RentalListing, listing_id)
+    if not listing:
+        raise HTTPException(404, "listing not found")
+    if listing.status != "pending":
+        raise HTTPException(409, "only pending listings can be moderated")
+    listing.status = data.status
+    listing.moderation_comment = data.comment
+    s.add(listing)
+    s.commit()
+    s.refresh(listing)
+    return _listing_payload(listing)
+
+
+@app.get("/api/admin/bookings")
+def admin_bookings(status: str | None = None, _: User = Depends(require_admin), s: Session = SessionDep):
+    if status is not None and status not in {"new", "paid", "active", "finished"}:
+        raise HTTPException(422, "invalid booking status")
+    query = select(RentalEmailOrder).order_by(RentalEmailOrder.created_at.desc(), RentalEmailOrder.id.desc())
+    if status:
+        query = query.where(RentalEmailOrder.status == status)
+    return [_admin_booking_payload(item, s) for item in s.exec(query).all()]
+
+
+@app.patch("/api/admin/bookings/{booking_id}")
+def admin_update_booking(booking_id: int, data: AdminBookingUpdate, _: User = Depends(require_admin), s: Session = SessionDep):
+    booking = s.get(RentalEmailOrder, booking_id)
+    if not booking:
+        raise HTTPException(404, "booking not found")
+    booking.status = data.status
+    s.add(booking)
+    s.commit()
+    s.refresh(booking)
+    return _admin_booking_payload(booking, s)
+
+
+@app.get("/api/admin/reports")
+def admin_reports(status: str | None = None, _: User = Depends(require_admin), s: Session = SessionDep):
+    if status is not None and status not in {"open", "resolved", "rejected"}:
+        raise HTTPException(422, "invalid report status")
+    query = select(UserReport).order_by(UserReport.created_at.desc(), UserReport.id.desc())
+    if status:
+        query = query.where(UserReport.status == status)
+    return [{**report.model_dump(), "reporter": _user_payload(s.get(User, report.reporter_id)),
+             "target_user": _user_payload(s.get(User, report.target_user_id))} for report in s.exec(query).all()]
+
+
+@app.patch("/api/admin/reports/{report_id}")
+def admin_update_report(report_id: int, data: AdminReportUpdate, _: User = Depends(require_admin), s: Session = SessionDep):
+    report = s.get(UserReport, report_id)
+    if not report:
+        raise HTTPException(404, "report not found")
+    if data.block_target_user:
+        target = s.get(User, report.target_user_id)
+        if target:
+            target.is_blocked = True
+            target.block_reason = (data.block_reason or "").strip() or "blocked by administrator"
+            s.add(target)
+    report.status = data.status
+    report.admin_note = data.admin_note
+    report.resolved_at = datetime.now(timezone.utc)
+    s.add(report)
+    s.commit()
+    s.refresh(report)
+    return report
+
+
+@app.get("/api/admin/users")
+def admin_users(q: str | None = None, _: User = Depends(require_admin), s: Session = SessionDep):
+    users = s.exec(select(User).order_by(User.created_at.desc(), User.id.desc())).all()
+    if q:
+        term = q.casefold()
+        users = [user for user in users if term in user.email.casefold() or term in user.full_name.casefold()]
+    return [_user_payload(user) | {"is_blocked": user.is_blocked, "block_reason": user.block_reason} for user in users]
+
+
+@app.patch("/api/admin/users/{user_id}/block")
+def admin_block_user(user_id: int, data: AdminUserUpdate, admin: User = Depends(require_admin), s: Session = SessionDep):
+    user = s.get(User, user_id)
+    if not user:
+        raise HTTPException(404, "user not found")
+    if user.id == admin.id and data.is_blocked:
+        raise HTTPException(400, "cannot block yourself")
+    user.is_blocked = data.is_blocked
+    user.block_reason = (data.block_reason or "").strip() or None if data.is_blocked else None
+    s.add(user)
+    s.commit()
+    s.refresh(user)
+    return _user_payload(user) | {"is_blocked": user.is_blocked, "block_reason": user.block_reason}
 
 
 PESTICIDE_RADIUS_M = 3000.0
@@ -882,7 +1250,7 @@ def _owned_apiary(apiary_id: int, s: Session, user: User) -> Apiary:
 
 
 @app.get("/api/apiaries", response_model=list[Apiary])
-def list_apiaries(user: User = Depends(current_user), s: Session = SessionDep):
+def list_apiaries(user: User = Depends(require_active_user), s: Session = SessionDep):
     return _visible_apiaries(s, user)
 
 
@@ -893,7 +1261,7 @@ def list_pesticides(s: Session = SessionDep):
 
 
 @app.get("/api/apiaries/{apiary_id}/risks")
-def apiary_pesticide_risks(apiary_id: int, user: User = Depends(current_user), s: Session = SessionDep):
+def apiary_pesticide_risks(apiary_id: int, user: User = Depends(require_active_user), s: Session = SessionDep):
     apiary = _owned_apiary(apiary_id, s, user)
     if not _valid_coordinate(apiary.lat, apiary.lon):
         raise HTTPException(422, "apiary coordinates are invalid")
@@ -921,7 +1289,7 @@ def apiary_pesticide_risks(apiary_id: int, user: User = Depends(current_user), s
 
 
 @app.get("/api/apiaries/{apiary_id}/weather")
-def apiary_weather(apiary_id: int, user: User = Depends(current_user), s: Session = SessionDep):
+def apiary_weather(apiary_id: int, user: User = Depends(require_active_user), s: Session = SessionDep):
     apiary = _owned_apiary(apiary_id, s, user)
     if not (-90 <= apiary.lat <= 90 and -180 <= apiary.lon <= 180):
         raise HTTPException(422, "apiary coordinates are invalid")
@@ -932,7 +1300,7 @@ def apiary_weather(apiary_id: int, user: User = Depends(current_user), s: Sessio
 
 
 @app.post("/api/apiaries", response_model=Apiary, status_code=201)
-def create_apiary(data: ApiaryCreate, user: User = Depends(current_user), s: Session = SessionDep):
+def create_apiary(data: ApiaryCreate, user: User = Depends(require_active_user), s: Session = SessionDep):
     obj = Apiary.model_validate(data, update={"owner_id": user.id})
     s.add(obj)
     s.commit()
@@ -941,7 +1309,7 @@ def create_apiary(data: ApiaryCreate, user: User = Depends(current_user), s: Ses
 
 
 @app.get("/api/apiaries/{apiary_id}")
-def get_apiary(apiary_id: int, user: User = Depends(current_user), s: Session = SessionDep):
+def get_apiary(apiary_id: int, user: User = Depends(require_active_user), s: Session = SessionDep):
     apiary = _owned_apiary(apiary_id, s, user)
     hives = s.exec(select(Hive).where(Hive.apiary_id == apiary_id).order_by(Hive.number)).all()
     photos = s.exec(select(ApiaryPhoto).where(ApiaryPhoto.apiary_id == apiary_id).order_by(ApiaryPhoto.created_at.desc(), ApiaryPhoto.id.desc())).all()
@@ -955,7 +1323,7 @@ def get_apiary(apiary_id: int, user: User = Depends(current_user), s: Session = 
 
 
 @app.patch("/api/apiaries/{apiary_id}", response_model=Apiary)
-def update_apiary(apiary_id: int, data: ApiaryUpdate, user: User = Depends(current_user), s: Session = SessionDep):
+def update_apiary(apiary_id: int, data: ApiaryUpdate, user: User = Depends(require_active_user), s: Session = SessionDep):
     apiary = _owned_apiary(apiary_id, s, user)
     for key, value in data.model_dump(exclude_unset=True).items():
         setattr(apiary, key, value)
@@ -966,7 +1334,7 @@ def update_apiary(apiary_id: int, data: ApiaryUpdate, user: User = Depends(curre
 
 
 @app.delete("/api/apiaries/{apiary_id}", status_code=204)
-def delete_apiary(apiary_id: int, user: User = Depends(current_user), s: Session = SessionDep):
+def delete_apiary(apiary_id: int, user: User = Depends(require_active_user), s: Session = SessionDep):
     apiary = _owned_apiary(apiary_id, s, user)
     if s.exec(select(Hive).where(Hive.apiary_id == apiary_id)).first():
         raise HTTPException(409, "apiary with hives cannot be deleted")
@@ -977,7 +1345,7 @@ def delete_apiary(apiary_id: int, user: User = Depends(current_user), s: Session
 
 
 @app.post("/api/apiaries/{apiary_id}/photos", response_model=ApiaryPhoto, status_code=201)
-def create_apiary_photo(apiary_id: int, data: ApiaryPhotoCreate, user: User = Depends(current_user), s: Session = SessionDep):
+def create_apiary_photo(apiary_id: int, data: ApiaryPhotoCreate, user: User = Depends(require_active_user), s: Session = SessionDep):
     _owned_apiary(apiary_id, s, user)
     photo = ApiaryPhoto(apiary_id=apiary_id, url=data.url, title=data.title)
     s.add(photo)
@@ -987,13 +1355,13 @@ def create_apiary_photo(apiary_id: int, data: ApiaryPhotoCreate, user: User = De
 
 
 @app.get("/api/apiaries/{apiary_id}/photos", response_model=list[ApiaryPhoto])
-def list_apiary_photos(apiary_id: int, user: User = Depends(current_user), s: Session = SessionDep):
+def list_apiary_photos(apiary_id: int, user: User = Depends(require_active_user), s: Session = SessionDep):
     _owned_apiary(apiary_id, s, user)
     return s.exec(select(ApiaryPhoto).where(ApiaryPhoto.apiary_id == apiary_id).order_by(ApiaryPhoto.created_at.desc(), ApiaryPhoto.id.desc())).all()
 
 
 @app.patch("/api/apiaries/{apiary_id}/photos/{photo_id}", response_model=ApiaryPhoto)
-def update_apiary_photo(apiary_id: int, photo_id: int, data: ApiaryPhotoUpdate, user: User = Depends(current_user), s: Session = SessionDep):
+def update_apiary_photo(apiary_id: int, photo_id: int, data: ApiaryPhotoUpdate, user: User = Depends(require_active_user), s: Session = SessionDep):
     _owned_apiary(apiary_id, s, user)
     photo = s.get(ApiaryPhoto, photo_id)
     if not photo or photo.apiary_id != apiary_id:
@@ -1007,7 +1375,7 @@ def update_apiary_photo(apiary_id: int, photo_id: int, data: ApiaryPhotoUpdate, 
 
 
 @app.delete("/api/apiaries/{apiary_id}/photos/{photo_id}", status_code=204)
-def delete_apiary_photo(apiary_id: int, photo_id: int, user: User = Depends(current_user), s: Session = SessionDep):
+def delete_apiary_photo(apiary_id: int, photo_id: int, user: User = Depends(require_active_user), s: Session = SessionDep):
     _owned_apiary(apiary_id, s, user)
     photo = s.get(ApiaryPhoto, photo_id)
     if not photo or photo.apiary_id != apiary_id:
@@ -1017,13 +1385,13 @@ def delete_apiary_photo(apiary_id: int, photo_id: int, user: User = Depends(curr
 
 
 @app.get("/api/apiaries/{apiary_id}/hives", response_model=list[Hive])
-def list_hives(apiary_id: int, user: User = Depends(current_user), s: Session = SessionDep):
+def list_hives(apiary_id: int, user: User = Depends(require_active_user), s: Session = SessionDep):
     _owned_apiary(apiary_id, s, user)
     return s.exec(select(Hive).where(Hive.apiary_id == apiary_id).order_by(Hive.number)).all()
 
 
 @app.post("/api/hives", response_model=Hive, status_code=201)
-def create_hive(data: HiveCreate, user: User = Depends(current_user), s: Session = SessionDep):
+def create_hive(data: HiveCreate, user: User = Depends(require_active_user), s: Session = SessionDep):
     _owned_apiary(data.apiary_id, s, user)
     obj = Hive.model_validate(data)
     s.add(obj)

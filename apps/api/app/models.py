@@ -230,13 +230,58 @@ class PesticideField(SQLModel, table=True):
 class RentalListing(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     owner_id: Optional[int] = Field(default=None, foreign_key="user.id", index=True)
-    apiary_id: int = Field(foreign_key="apiary.id", index=True)
-    hive_id: int = Field(foreign_key="hive.id")
+    apiary_id: Optional[int] = Field(default=None, foreign_key="apiary.id", index=True)
+    hive_id: Optional[int] = Field(default=None, foreign_key="hive.id")
     title: str
     description: str
-    price_rub: int
+    price_rub: int = 0
+    price_per_day: Optional[float] = None
     photos: list = Field(default_factory=list, sa_column=Column(JSON))
     status: str = "draft"  # draft | pending | approved | rejected
+    terms: Optional[str] = None
+    address: Optional[str] = None
+    price_info: Optional[str] = None
+    hives_available: int = 1
+    moderation_comment: Optional[str] = None
+    rating_avg: float = 0.0
+    reviews_count: int = 0
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class RentalListingPhoto(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    listing_id: int = Field(foreign_key="rentallisting.id", index=True)
+    url: str
+    caption: Optional[str] = None
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class RentalReview(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    listing_id: int = Field(foreign_key="rentallisting.id", index=True)
+    author_id: int = Field(foreign_key="user.id", index=True)
+    rating: int
+    comment: str
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class RentalReviewPhoto(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    review_id: int = Field(foreign_key="rentalreview.id", index=True)
+    url: str
+
+
+class UserReport(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    reporter_id: int = Field(foreign_key="user.id", index=True)
+    target_user_id: int = Field(foreign_key="user.id", index=True)
+    listing_id: Optional[int] = Field(default=None, foreign_key="rentallisting.id", index=True)
+    reason: str
+    description: str
+    status: str = "open"
+    admin_note: Optional[str] = None
+    created_at: datetime = Field(default_factory=utcnow)
+    resolved_at: Optional[datetime] = None
 
 
 class RentalOrder(SQLModel, table=True):

@@ -57,6 +57,17 @@ def init_db() -> None:
             listing_columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info('rentallisting')")}
             if listing_columns and "owner_id" not in listing_columns:
                 connection.exec_driver_sql('ALTER TABLE "rentallisting" ADD COLUMN "owner_id" INTEGER REFERENCES "user" (id)')
+            listing_additions = {
+                "terms": "VARCHAR", "address": "VARCHAR", "price_info": "VARCHAR", "price_per_day": "FLOAT",
+                "hives_available": "INTEGER NOT NULL DEFAULT 1", "moderation_comment": "VARCHAR",
+                "rating_avg": "FLOAT NOT NULL DEFAULT 0", "reviews_count": "INTEGER NOT NULL DEFAULT 0",
+                "created_at": "DATETIME",
+            }
+            for name, declaration in listing_additions.items():
+                if listing_columns and name not in listing_columns:
+                    connection.exec_driver_sql(f'ALTER TABLE "rentallisting" ADD COLUMN "{name}" {declaration}')
+            if listing_columns and "created_at" not in listing_columns:
+                connection.exec_driver_sql('UPDATE "rentallisting" SET "created_at" = CURRENT_TIMESTAMP WHERE "created_at" IS NULL')
 
 
 def get_session():

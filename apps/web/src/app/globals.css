@@ -501,6 +501,27 @@ button:disabled { cursor: wait; opacity: .65; }
 .moderation-controls { display: flex; align-items: end; gap: 10px; margin: 12px 0; }
 .moderation-controls label { width: min(340px, 100%); }
 .moderation-section .rental-item .moderation-controls { justify-content: flex-end; }
+.admin-workspace { max-width: 1120px; }
+.admin-heading { margin-bottom: 18px; }
+.admin-heading h1 { margin: 0; font-size: 23px; font-weight: 650; }
+.admin-kpis { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin:20px 0 24px; }
+.admin-kpis article { display:grid; gap:12px; min-width:0; border:1px solid var(--line); border-radius:6px; background:#fff; padding:14px 16px; }
+.admin-kpis span { color:#737e75; font-size:11px; }
+.admin-kpis strong { font-size:22px; font-weight:650; }
+.admin-tabs { display:flex; flex-wrap:wrap; gap:3px; border-bottom:1px solid var(--line); }
+.admin-tabs button { display:inline-flex; min-height:42px; align-items:center; gap:8px; border:0; border-bottom:2px solid transparent; background:transparent; padding:0 12px; color:#687269; font:inherit; font-size:12px; cursor:pointer; }
+.admin-tabs button.admin-tab-active { border-bottom-color:var(--brand); color:#b84322; font-weight:650; }
+.admin-tabs button span { display:grid; min-width:19px; height:19px; place-items:center; border-radius:10px; background:#fff0e9; color:#b84322; font-size:10px; }
+.admin-table { min-height:150px; }
+.admin-row { display:flex; align-items:center; justify-content:space-between; gap:18px; border-bottom:1px solid var(--line); padding:15px 4px; }
+.admin-row-main { display:grid; min-width:0; gap:5px; }
+.admin-row-main strong { overflow-wrap:anywhere; font-size:13px; }
+.admin-row-main > span,.admin-row-main p { margin:0; color:#737e75; font-size:11px; line-height:1.5; overflow-wrap:anywhere; }
+.admin-actions { display:flex; flex:0 0 auto; flex-wrap:wrap; gap:7px; }
+.admin-empty { margin:0; padding:28px 5px; color:#737e75; font-size:12px; }
+.admin-success { border-color:#cde0c8; background:#f3f8f1; color:#456a43; }
+@media(max-width:760px) { .admin-kpis { grid-template-columns:repeat(2,minmax(0,1fr)); }.admin-row { align-items:flex-start; flex-direction:column; }.admin-actions { width:100%; } }
+@media(max-width:420px) { .admin-kpis article { padding:11px; }.admin-tabs button { padding:0 8px; font-size:11px; } }
 @media (max-width: 760px) {
   .rental-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .rental-form .primary-button { justify-self: start; }

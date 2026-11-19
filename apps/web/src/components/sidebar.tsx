@@ -40,6 +40,7 @@ export function Sidebar() {
   const [date, setDate] = useState("");
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [searchText, setSearchText] = useState("");
+  const [adminCount, setAdminCount] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -55,6 +56,16 @@ export function Sidebar() {
     }).catch(() => { if (!cancelled) setLoadError(true); });
     return () => { cancelled = true; };
   }, []);
+
+  useEffect(() => {
+    if (user?.role !== "admin") { setAdminCount(0); return; }
+    let cancelled = false;
+    Promise.all([
+      fetch(`${API}/api/admin/listings?status=pending`, { credentials: "include", cache: "no-store" }).then((res) => res.ok ? res.json() as Promise<unknown[]> : []),
+      fetch(`${API}/api/admin/reports?status=open`, { credentials: "include", cache: "no-store" }).then((res) => res.ok ? res.json() as Promise<unknown[]> : []),
+    ]).then(([listings, reports]) => { if (!cancelled) setAdminCount(listings.length + reports.length); }).catch(() => { if (!cancelled) setAdminCount(0); });
+    return () => { cancelled = true; };
+  }, [user?.role]);
 
   const visibleAlerts = alerts.filter((item) =>
     (filter === "all" || (filter === "read") === readIds.includes(item.id)) &&
@@ -94,6 +105,7 @@ export function Sidebar() {
             const active = pathname === itemPath || (itemPath !== "/" && pathname.startsWith(`${itemPath}/`));
             return <Link className={`nav-link${active ? " nav-link-active" : ""}`} href={item.href} key={item.href} aria-current={active ? "page" : undefined} title={item.label}><span className="nav-icon" aria-hidden="true">{item.icon}</span><span>{item.label}</span></Link>;
           })}
+          {user?.role === "admin" && <Link className={`nav-link${pathname === "/admin" || pathname.startsWith("/admin/") ? " nav-link-active" : ""}`} href="/admin" aria-current={pathname === "/admin" ? "page" : undefined} title="Админ-панель"><span className="nav-icon" aria-hidden="true">⚙</span><span>Админ-панель</span>{adminCount > 0 && <span className="unread-count">{adminCount}</span>}</Link>}
         </nav>
         <Link className="new-entry-button" href="/journal"><span aria-hidden="true">+</span> Новая запись</Link>
         <Link className="account-link" href={user ? "/profile" : "/login"} aria-label={user ? "Профиль" : "Войти"}>{user?.avatar_url ? <img src={user.avatar_url} alt="" /> : <span className="account-avatar">{user ? (user.name || user.email).slice(0, 1).toUpperCase() : "↗"}</span>}<span>{loading ? "Аккаунт…" : user?.name || user?.email || "Войти"}</span></Link>

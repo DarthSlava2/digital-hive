@@ -34,14 +34,39 @@
 | GET | `/api/journal?hive_id=&from=&to=` | записи журнала от новых к старым; диапазон времени необязательный, `to` исключительно |
 | POST | `/api/journal` | создать запись: `hive_id`, `kind` (`inspection\|feeding\|treatment\|auto\|note`), `text`, опционально `ts`, `data`, `author`; 404 если улей не найден |
 | GET | `/api/rentals/listings` | публично — только одобренные объявления; фильтр `status=draft\|pending\|approved\|rejected` доступен только с `X-Moderator-Token` |
+| GET | `/api/rentals/listings?region=&min_rating=&q=` | публичный каталог approved с фильтрами региона, рейтинга и поиска по названию/описанию; включает `photos`, `owner`, `apiary`, `rating_avg`, `reviews_count` |
+| GET | `/api/rentals/listings/my` | все объявления текущего пользователя, включая статусы модерации и комментарий отклонения; требует сессию |
 | GET | `/api/rentals/listings/{id}` | публичная карточка только одобренного объявления: `id`, `apiary_id`, `apiary_name`, `region`, `latitude`, `longitude`, `hive_id`, `hive_number`, `title`, `description`, `price_rub`; статус и фотографии не раскрываются, иначе 404 |
-| POST | `/api/rentals/listings` | требует `Authorization: Bearer <session_token>`; создает черновик по `apiary_id`, `hive_id`, `title`, `description`, `price_rub`; `owner_id` берётся только из текущей сессии, email-код в теле не принимается; проверяет существование пасеки и принадлежность ей улья |
+| POST | `/api/rentals/listings` | требует сессию; создаёт объявление из `apiary_id`, `hive_id`, `title`, `description`, `price_rub`, `terms`, `address`, `price_per_day`, `price_info`, `hives_available`, `photo_urls`; расширенная публикация ожидает модерации, legacy-черновик можно отправить модератору отдельно |
+| PATCH/DELETE | `/api/rentals/listings/{id}` | владелец или admin редактирует/удаляет объявление; изменение владельцем возвращает его на проверку |
+| POST/DELETE | `/api/rentals/listings/{id}/photos[/photo_id]` | владелец добавляет/удаляет фото по URL, обычно полученному через `/api/uploads` |
+| GET/POST | `/api/rentals/listings/{id}/reviews` | список отзывов с автором и фото; создание авторизованным пользователем с `rating` 1–5, `comment`, `photo_urls`; владелец не может отозваться о своём объявлении; рейтинг пересчитывается автоматически |
+| DELETE | `/api/rentals/reviews/{id}` | автор или admin удаляет отзыв, рейтинг пересчитывается |
+| POST | `/api/reports` | авторизованная жалоба: `target_user_id`, необязательный `listing_id`, `reason` (`fraud\|fake_info\|spam\|terms_violation\|other`), `description`; нельзя пожаловаться на себя |
 | POST | `/api/rentals/listings/{id}/orders` | оформить заказ только на одобренное объявление: `renter_name` (1–120 символов), `renter_email`, опционально `label_text` (до 80 символов); создает заказ `new`, отправляет одноразовый код на email и возвращает `id`, `listing_id`, `status`, `created_at`; SMTP должен быть настроен, ошибки доставки возвращают 502/503. Локальная команда seed использует `X-Demo-Seed: true` только с loopback-адреса без `X-Forwarded-For`, помечает заказ подтверждённым без отправки email и возвращает также `created` и локальный bearer-токен для кабинета. |
 | POST | `/api/rentals/email/request-code` | тело `{"email":"..."}`; отправляет код для получения доступа к заказам этого email, срок действия 10 минут |
 | POST | `/api/rentals/email/verify` | тело `{"email":"...","code":"000000"}`; одноразовая проверка (до 5 попыток), возвращает bearer-токен с доступом на 30 дней |
 | GET | `/api/rentals/orders` | приватный список заказов текущего email; требует `Authorization: Bearer <access_token>`, включает `listing` с безопасными данными объявления, пасеки и улья; чужие заказы недоступны |
 | POST | `/api/rentals/listings/{id}/submit` | передать черновик на проверку (`draft` → `pending`); требует `X-Moderator-Token` до появления авторизации владельцев |
 | POST | `/api/rentals/listings/{id}/moderate` | решение модератора (`pending` → `approved\|rejected`), требует `X-Moderator-Token` |
+
+### Администрирование A4
+
+Все маршруты `/api/admin/*` требуют сессию администратора. Гость получает `401`, обычный или заблокированный пользователь `403`.
+
+| Метод | Путь | Контракт |
+|---|---|---|
+| GET | `/api/admin/stats` | агрегаты `users`, `blocked_users`, `listings`, `pending_listings`, `bookings`, `open_reports` |
+| GET | `/api/admin/listings?status=` | список объявлений с владельцем; фильтр `draft\|pending\|approved\|rejected` |
+| PATCH | `/api/admin/listings/{id}` | `{status: approved\|rejected, comment?}` для объявления `pending` |
+| GET | `/api/admin/bookings?status=` | список email-заказов; фильтр `new\|paid\|active\|finished` |
+| PATCH | `/api/admin/bookings/{id}` | `{status: new\|paid\|active\|finished}` |
+| GET | `/api/admin/reports?status=` | список жалоб с reporter/target_user; фильтр `open\|resolved\|rejected` |
+| PATCH | `/api/admin/reports/{id}` | `{status: resolved\|rejected, admin_note?, block_target_user?, block_reason?}`; при `block_target_user: true` блокирует пользователя-цель |
+| GET | `/api/admin/users?q=` | поиск пользователей по email или имени |
+| PATCH | `/api/admin/users/{id}/block` | `{is_blocked: boolean, block_reason?}`; администратор не может заблокировать себя |
+
+Пользовательские операции записи (профиль, загрузка аватара, объявления, фотографии, отзывы, жалобы, пасеки и ульи) требуют активную сессию; заблокированный пользователь получает `403`.
 
 Email заказов и коды доступа хранятся отдельно от legacy `rental_order`: это сохраняет совместимость SQLite без изменения существующей таблицы через `create_all`. SMTP настраивается только через `SMTP_HOST`, `SMTP_PORT` (по умолчанию 587), `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_SENDER` (по умолчанию `SMTP_USER`); перед отправкой используется STARTTLS. Код и bearer-токен в базе хранятся только как SHA-256-хеши. Старые записи `rental_order` без email не появляются в кабинете. Токен привязан к email и выдает только соответствующие заказы.
 
