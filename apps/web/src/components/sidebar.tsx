@@ -8,6 +8,7 @@ import { useApiaries } from "@/components/apiary-provider";
 
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const LOCAL_DEMO = process.env.NODE_ENV === "development";
+const avatarUrl = (url: string) => url.startsWith("http") ? url : `${API}${url.startsWith("/") ? "" : "/"}${url}`;
 const navigation = [
   { label: "Мониторинг", href: "/", icon: "◉" },
   { label: "Аналитика", href: "/analytics", icon: "⌁" },
@@ -27,7 +28,7 @@ const services: { label: string; href: string }[] = [
 type AlertItem = { id: number; hive_id: number; ts: string; message: string; resolved: boolean };
 
 export function Sidebar() {
-  const { user, loading } = useAuth();
+  const { user, loading, request, token } = useAuth();
   const { apiaries: activeApiaries, selectedId, select } = useApiaries();
   const pathname = usePathname();
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
@@ -42,6 +43,8 @@ export function Sidebar() {
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [searchText, setSearchText] = useState("");
   const [adminCount, setAdminCount] = useState(0);
+  const [messageCount, setMessageCount] = useState(0);
+  const [accountNotifications, setAccountNotifications] = useState<{ id: number; title: string; body: string; href: string; read_at?: string | null; created_at: string }[]>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -68,6 +71,39 @@ export function Sidebar() {
     return () => { cancelled = true; };
   }, [user?.role]);
 
+  useEffect(() => {
+    if (!user) { setMessageCount(0); return; }
+    let cancelled = false;
+    const load = () => request("/api/notifications").then((res) => res.ok ? res.json() as Promise<{ unread_count: number; items: typeof accountNotifications }> : null).then((value) => { if (!cancelled && value) { setMessageCount(value.unread_count); setAccountNotifications(value.items); } }).catch(() => undefined);
+    void load();
+    const timer = window.setInterval(() => void load(), 15000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [request, user]);
+
+  useEffect(() => {
+    if (!user || !token) return;
+    let socket: WebSocket | null = null;
+    let timer: number | undefined;
+    let closed = false;
+    const connect = () => {
+      socket = new WebSocket(`${API.replace(/^http/, "ws")}/api/messages/ws?token=${encodeURIComponent(token)}`);
+      socket.onmessage = (event) => {
+        try {
+          const payload = JSON.parse(event.data) as { type?: string; notification?: { id: number; title: string; body: string; href: string; created_at: string } };
+          if (payload.type === "notification" && payload.notification) {
+            setAccountNotifications((items) => [payload.notification!, ...items.filter((item) => item.id !== payload.notification!.id)].slice(0, 100));
+            setMessageCount((count) => count + 1);
+          }
+        } catch { /* ignore malformed event */ }
+      };
+      socket.onclose = () => { if (!closed) timer = window.setTimeout(connect, 2500); };
+      socket.onerror = () => socket?.close();
+    };
+    connect();
+    return () => { closed = true; if (timer) window.clearTimeout(timer); socket?.close(); };
+  }, [token, user]);
+
+
   const visibleAlerts = alerts.filter((item) =>
     (filter === "all" || (filter === "read") === readIds.includes(item.id)) &&
     apiaries.some((apiary) => apiary.id === Number(apiaryId)) &&
@@ -83,7 +119,7 @@ export function Sidebar() {
           <span className="brand-name">Цифровой<span> улей</span></span>
         </Link>
         <button className="sidebar-utility" type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
-          <span aria-hidden="true">♧</span> Уведомления <span className="unread-count">{alerts.filter((item) => !readIds.includes(item.id)).length}</span>
+          <span aria-hidden="true">♧</span> Уведомления <span className="unread-count">{alerts.filter((item) => !readIds.includes(item.id)).length + messageCount}</span>
         </button>
         {open && <div className="notification-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(false); }}><section className="notification-popover" role="dialog" aria-modal="true" aria-label="Уведомления">
           <div className="notification-heading"><strong>Уведомления</strong><button type="button" aria-label="Закрыть уведомления" onClick={() => setOpen(false)}>×</button></div>
@@ -94,12 +130,13 @@ export function Sidebar() {
             <label>Улей<select value={hive} onChange={(event) => setHive(event.target.value)}><option value="all">Все ульи</option>{Array.from(new Set(alerts.map((item) => item.hive_id))).map((id) => <option key={id} value={id}>Улей № {id}</option>)}</select></label>
             <label>Дата<input type="date" value={date} onChange={(event) => setDate(event.target.value)} /></label>
           </div>
-          <div className="notification-list">{loadError ? <p role="status">Не удалось загрузить уведомления.</p> : visibleAlerts.length ? visibleAlerts.map((item) => <Link key={item.id} href={`/alerts?hive_id=${item.hive_id}&resolved=${item.resolved}`} onClick={() => { const next = Array.from(new Set([...readIds, item.id])); setReadIds(next); localStorage.setItem("digital-hive-read-alerts", JSON.stringify(next)); setOpen(false); }}><strong>Улей № {item.hive_id}</strong><span>{item.message}</span><time>{new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "short" }).format(new Date(item.ts))}</time></Link>) : <p>Уведомлений нет</p>}</div>
+          <div className="notification-list">{user && accountNotifications.map((item) => <Link key={`account-${item.id}`} href={item.href} className={item.read_at ? "notification-read" : "notification-unread"} onClick={() => { if (!item.read_at) void request(`/api/notifications/${item.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ read: true }) }).then(() => { setAccountNotifications((current) => current.map((row) => row.id === item.id ? { ...row, read_at: new Date().toISOString() } : row)); setMessageCount((count) => Math.max(0, count - 1)); }); setOpen(false); }}><strong>{item.title}</strong><span>{item.body}</span><time>{new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "short" }).format(new Date(item.created_at))}</time></Link>)}{loadError ? <p role="status">Не удалось загрузить уведомления.</p> : visibleAlerts.length ? visibleAlerts.map((item) => <Link key={item.id} href={`/alerts?hive_id=${item.hive_id}&resolved=${item.resolved}`} onClick={() => { const next = Array.from(new Set([...readIds, item.id])); setReadIds(next); localStorage.setItem("digital-hive-read-alerts", JSON.stringify(next)); setOpen(false); }}><strong>Улей № {item.hive_id}</strong><span>{item.message}</span><time>{new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "short" }).format(new Date(item.ts))}</time></Link>) : !accountNotifications.length && <p>Уведомлений нет</p>}</div>
         </section></div>}
         <button className="sidebar-utility" type="button" aria-expanded={globalSearchOpen} onClick={() => setGlobalSearchOpen((value) => !value)}><span aria-hidden="true">⌕</span> Поиск</button>
         {globalSearchOpen && <div className="global-search"><label>Поиск по страницам<input autoFocus type="search" value={searchText} onChange={(event) => setSearchText(event.target.value)} placeholder="Раздел или сервис" /></label><div>{[...navigation.map(({ label, href }) => ({ label, href })), ...services].filter((item) => !searchText || item.label.toLocaleLowerCase("ru-RU").includes(searchText.toLocaleLowerCase("ru-RU"))).map((item) => <Link key={item.href} href={item.href} onClick={() => setGlobalSearchOpen(false)}>{item.label}</Link>)}</div></div>}
         <label className="apiary-select">ПАСЕКА<select value={selectedId ?? ""} onChange={(event) => select(Number(event.target.value))} disabled={!activeApiaries.length}><option value="">Нет пасек</option>{activeApiaries.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><Link href="/apiaries">Управление пасеками</Link></label>
         <div className="nav-caption">ПАСЕКА</div>
+        {user && <Link className={`nav-link${pathname.startsWith("/messages") ? " nav-link-active" : ""}`} href="/messages" aria-current={pathname.startsWith("/messages") ? "page" : undefined} title="Сообщения"><span className="nav-icon" aria-hidden="true">✉</span><span>Сообщения</span>{messageCount > 0 && <span className="unread-count">{messageCount}</span>}</Link>}
         <nav className="navigation" aria-label="Основная навигация">
           {navigation.map((item) => {
             const itemPath = item.href.split("#")[0];
@@ -109,7 +146,7 @@ export function Sidebar() {
           {user?.role === "admin" && <Link className={`nav-link${pathname === "/admin" || pathname.startsWith("/admin/") ? " nav-link-active" : ""}`} href="/admin" aria-current={pathname === "/admin" ? "page" : undefined} title="Админ-панель"><span className="nav-icon" aria-hidden="true">⚙</span><span>Админ-панель</span>{adminCount > 0 && <span className="unread-count">{adminCount}</span>}</Link>}
         </nav>
         <Link className="new-entry-button" href="/journal"><span aria-hidden="true">+</span> Новая запись</Link>
-        <Link className="account-link" href={user ? "/profile" : "/login"} aria-label={user ? "Профиль" : "Войти"}>{user?.avatar_url ? <img src={user.avatar_url} alt="" /> : <span className="account-avatar">{user ? (user.name || user.email).slice(0, 1).toUpperCase() : "↗"}</span>}<span>{loading ? "Аккаунт…" : user?.name || user?.email || "Войти"}</span></Link>
+        <Link className="account-link account-link-avatar" href={user ? "/profile" : "/login"} aria-label={loading ? "Загрузка аккаунта" : user ? `Профиль ${user.name || "пользователя"}` : "Войти"} title={user ? user.name || "Профиль" : "Войти"}>{user?.avatar_url ? <img src={avatarUrl(user.avatar_url)} alt="" /> : <span className="account-avatar">{loading ? "…" : user ? (user.name || user.email).slice(0, 1).toLocaleUpperCase("ru-RU") : "↗"}</span>}</Link>
         <div className="sidebar-footer"><span className="footer-dot" /><span>Платформа готова</span></div>
       </aside>
       <header className="service-header" aria-label="Сервисы">

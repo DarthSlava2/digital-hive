@@ -293,6 +293,35 @@ class UserReport(SQLModel, table=True):
     resolved_at: Optional[datetime] = None
 
 
+class DirectMessage(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    conversation_id: int = Field(foreign_key="conversation.id", index=True)
+    sender_id: int = Field(foreign_key="user.id", index=True)
+    body: str
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+    read_at: Optional[datetime] = None
+
+
+class Conversation(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_one_id: int = Field(foreign_key="user.id", index=True)
+    user_two_id: int = Field(foreign_key="user.id", index=True)
+    listing_id: Optional[int] = Field(default=None, foreign_key="rentallisting.id", index=True)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+class UserNotification(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    kind: str
+    title: str
+    body: str
+    href: str = "/messages"
+    read_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+
+
 class RentalOrder(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     listing_id: int = Field(foreign_key="rentallisting.id", index=True)

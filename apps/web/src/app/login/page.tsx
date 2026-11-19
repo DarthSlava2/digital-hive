@@ -14,6 +14,9 @@ function LoginForm() {
   const [requested, setRequested] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [moderatorMode, setModeratorMode] = useState(false);
+  const [moderatorUsername, setModeratorUsername] = useState("moderator");
+  const [moderatorPassword, setModeratorPassword] = useState("");
 
   if (!loading && user) { router.replace("/profile"); return null; }
 
@@ -45,9 +48,22 @@ function LoginForm() {
     finally { setBusy(false); }
   }
 
+  async function moderatorLogin(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setBusy(true); setError("");
+    try {
+      const response = await request("/api/auth/moderator", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: moderatorUsername, password: moderatorPassword }) });
+      if (!response.ok) throw new Error();
+      const result = await response.json() as { access_token: string; user: Parameters<typeof login>[1] };
+      await login(result.access_token, result.user);
+      router.replace("/admin");
+    } catch { setError("Не удалось войти. Проверьте учётные данные и убедитесь, что запущен локальный сервер."); }
+    finally { setBusy(false); }
+  }
+
   return <div className="workspace auth-workspace"><header className="page-heading"><div><p className="eyebrow">ЦИФРОВОЙ УЛЕЙ</p><h1>Вход в аккаунт</h1></div></header>
     {error && <div className="notice notice-error" role="alert">{error}</div>}
-    {!requested ? <form className="auth-form" onSubmit={submitEmail}><label>Email<input required type="email" autoComplete="email" maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} /></label><button className="primary-button" disabled={busy}>{busy ? "Отправляем…" : "Получить код"}</button></form> : <form className="auth-form" onSubmit={verify}><p>Код отправлен на <strong>{email}</strong></p>{code && <p role="status">Код для локальной проверки: <strong>{code}</strong></p>}<label>Код из письма<input required inputMode="numeric" autoComplete="one-time-code" minLength={6} maxLength={6} value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))} /></label><div className="auth-actions"><button className="primary-button" disabled={busy || code.length !== 6}>{busy ? "Проверяем…" : "Войти"}</button><button className="secondary-button" type="button" onClick={() => { setRequested(false); setCode(""); }}>Изменить email</button></div></form>}
+    {moderatorMode ? <form className="auth-form" onSubmit={moderatorLogin}><label>Логин<input required autoComplete="username" value={moderatorUsername} onChange={(event) => setModeratorUsername(event.target.value)} /></label><label>Пароль<input required type="password" autoComplete="current-password" value={moderatorPassword} onChange={(event) => setModeratorPassword(event.target.value)} /></label><button className="primary-button" disabled={busy}>{busy ? "Входим…" : "Войти как модератор"}</button></form> : !requested ? <form className="auth-form" onSubmit={submitEmail}><label>Email<input required type="email" autoComplete="email" maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} /></label><button className="primary-button" disabled={busy}>{busy ? "Отправляем…" : "Получить код"}</button></form> : <form className="auth-form" onSubmit={verify}><p>Код отправлен на <strong>{email}</strong></p>{code && <p role="status">Код для локальной проверки: <strong>{code}</strong></p>}<label>Код из письма<input required inputMode="numeric" autoComplete="one-time-code" minLength={6} maxLength={6} value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))} /></label><div className="auth-actions"><button className="primary-button" disabled={busy || code.length !== 6}>{busy ? "Проверяем…" : "Войти"}</button><button className="secondary-button" type="button" onClick={() => { setRequested(false); setCode(""); }}>Изменить email</button></div></form>}
+    <button type="button" className="auth-mode-toggle" onClick={() => { setModeratorMode((value) => !value); setError(""); }}>{moderatorMode ? "Войти по email" : "Вход модератора"}</button>
     <p className="auth-back"><Link href={params.get("next") || "/rentals"}>Вернуться назад</Link></p>
   </div>;
 }

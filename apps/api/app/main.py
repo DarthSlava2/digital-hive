@@ -1,4 +1,6 @@
 from contextlib import asynccontextmanager
+import asyncio
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import re
@@ -6,13 +8,14 @@ import smtplib
 from math import cos, isfinite, radians, sqrt
 import os
 import tempfile
+import time
 from pathlib import Path
 from typing import Literal, Optional
 from uuid import uuid4
 import secrets
 
 
-from fastapi import Cookie, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi import Cookie, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.staticfiles import StaticFiles
@@ -22,10 +25,11 @@ from sqlmodel import Session, select
 
 from .analytics.alerts import evaluate
 from .analytics.happiness import happiness_index
+from . import db
 from .db import get_session, init_db
 from .llm import LLMConfigurationError, LLMProviderError, answer_beekeeping_question, generate_advice, structure_voice_journal, _config, _request_json
 from .ai_assistant import OUT_OF_SCOPE_REPLY, assistant_prompt, build_apiary_context, check_rate_limit, clean_message, guard_message, is_apiary_topic, sanitize_output
-from .models import AiChatMessage, Alert, Apiary, ApiaryCreate, ApiaryUpdate, ApiaryPhoto, ApiaryPhotoCreate, ApiaryPhotoUpdate, Hive, HiveCreate, HiveDevice, HiveDeviceCreate, HiveMedia, HiveMediaCreate, HiveProfileUpdate, JournalEntry, JournalEntryCreate, PesticideField, Reading, ReadingIn, RentalEmailAccess, RentalEmailOrder, RentalListing, RentalListingPhoto, RentalReview, RentalReviewPhoto, UserReport, Task, TaskCreate, User, TrustedDevice, AuthOtpCode
+from .models import AiChatMessage, Alert, Apiary, ApiaryCreate, ApiaryUpdate, ApiaryPhoto, ApiaryPhotoCreate, ApiaryPhotoUpdate, Conversation, DirectMessage, Hive, HiveCreate, HiveDevice, HiveDeviceCreate, HiveMedia, HiveMediaCreate, HiveProfileUpdate, JournalEntry, JournalEntryCreate, PesticideField, Reading, ReadingIn, RentalEmailAccess, RentalEmailOrder, RentalListing, RentalListingPhoto, RentalReview, RentalReviewPhoto, UserNotification, UserReport, Task, TaskCreate, User, TrustedDevice, AuthOtpCode
 from .rental_email import RentalEmailConfigurationError, digest, matches, new_code, new_token, send_verification_code
 from .weather import WeatherProviderError, get_weather
 from .voice import STTConfigurationError, STTProviderError, transcribe_audio
@@ -39,11 +43,40 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Цифровой улей API", version="0.1.0", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:3001",
+        "http://127.0.0.1:3001",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 UPLOAD_DIR = Path(__file__).resolve().parent.parent / "static" / "uploads"
 app.mount("/static/uploads", StaticFiles(directory=UPLOAD_DIR, check_dir=False), name="uploads")
 
 SessionDep = Depends(get_session)
+_chat_clients: dict[int, set[WebSocket]] = defaultdict(set)
+_chat_clients_lock = asyncio.Lock()
+_moderator_attempts: dict[str, list[float]] = defaultdict(list)
+
+
+async def _broadcast_message(user_ids: set[int], payload: dict) -> None:
+    async with _chat_clients_lock:
+        sockets = [socket for user_id in user_ids for socket in _chat_clients.get(user_id, set())]
+    failed: list[tuple[int, WebSocket]] = []
+    for socket in sockets:
+        try:
+            await socket.send_json(payload)
+        except Exception:
+            failed.extend((user_id, socket) for user_id in user_ids if socket in _chat_clients.get(user_id, set()))
+    if failed:
+        async with _chat_clients_lock:
+            for user_id, socket in failed:
+                _chat_clients[user_id].discard(socket)
 
 
 def _client_ip(request: Request) -> str:
@@ -173,6 +206,24 @@ class AuthOtpVerify(AuthOtpRequest):
     full_name: str | None = Field(default=None, max_length=120)
 
 
+class ModeratorLogin(BaseModel):
+    username: str = Field(min_length=1, max_length=80)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class ConversationCreate(BaseModel):
+    recipient_id: int
+    listing_id: int | None = None
+
+
+class DirectMessageCreate(BaseModel):
+    body: str = Field(min_length=1, max_length=4000)
+
+
+class NotificationUpdate(BaseModel):
+    read: bool = True
+
+
 class ProfilePatch(BaseModel):
     full_name: str | None = Field(default=None, min_length=1, max_length=120)
     name: str | None = Field(default=None, min_length=1, max_length=120)
@@ -238,6 +289,10 @@ class RentalModeration(BaseModel):
 
 class AdminBookingUpdate(BaseModel):
     status: Literal["new", "paid", "active", "finished"]
+
+
+class AdminApplicationUpdate(BaseModel):
+    status: Literal["new", "processed"]
 
 
 class AdminReportUpdate(BaseModel):
@@ -405,6 +460,46 @@ def request_auth_otp(data: AuthOtpRequest, request: Request, s: Session = Sessio
         raise HTTPException(502, "verification email could not be sent") from exc
     response = JSONResponse({"requires_code": True, "is_new_user": is_new, **({"dev_code": code} if os.getenv("ENVIRONMENT") != "production" else {})}, status_code=202)
     return response
+
+
+@app.post("/api/auth/moderator")
+def moderator_login(data: ModeratorLogin, request: Request, response: Response, s: Session = SessionDep):
+    peer = request.client.host if request.client else ""
+    local_demo = (
+        os.getenv("DIGITAL_HIVE_LOCAL_DEMO") == "1"
+        and peer in {"127.0.0.1", "::1", "testclient"}
+        and not request.headers.get("x-forwarded-for")
+    )
+    if not local_demo:
+        raise HTTPException(404, "not found")
+    now = time.monotonic()
+    attempts = [stamp for stamp in _moderator_attempts[peer] if now - stamp < 300]
+    if len(attempts) >= 5:
+        _moderator_attempts[peer] = attempts
+        raise HTTPException(429, "too many login attempts")
+    _moderator_attempts[peer] = [*attempts, now]
+    if not secrets.compare_digest(data.username, "moderator") or not secrets.compare_digest(data.password, "1234"):
+        raise HTTPException(401, "invalid credentials")
+    user = s.exec(select(User).where(User.email == "moderator@digital-hive.local")).first()
+    if not user:
+        user = User(email="moderator@digital-hive.local", full_name="Модератор", role="admin")
+        s.add(user)
+        s.commit()
+        s.refresh(user)
+    elif user.is_blocked:
+        raise HTTPException(403, "account is blocked")
+    token = new_token()
+    device = TrustedDevice(
+        user_id=user.id,
+        device_token_hash=digest(secrets.token_urlsafe(32)),
+        session_token_hash=digest(token),
+        ip_address=peer,
+        user_agent=request.headers.get("user-agent", "")[:500],
+    )
+    s.add(device)
+    s.commit()
+    _set_auth_cookies(response, token)
+    return {"access_token": token, "token_type": "bearer", "user": _user_payload(user)}
 
 
 @app.post("/api/auth/verify-code")
@@ -1109,6 +1204,24 @@ def admin_update_booking(booking_id: int, data: AdminBookingUpdate, _: User = De
     return _admin_booking_payload(booking, s)
 
 
+@app.get("/api/admin/applications")
+def admin_applications(_: User = Depends(require_admin), s: Session = SessionDep):
+    query = select(RentalEmailOrder).order_by(RentalEmailOrder.created_at.desc(), RentalEmailOrder.id.desc())
+    return [_admin_booking_payload(item, s) for item in s.exec(query).all()]
+
+
+@app.patch("/api/admin/applications/{application_id}")
+def admin_update_application(application_id: int, data: AdminApplicationUpdate, _: User = Depends(require_admin), s: Session = SessionDep):
+    application = s.get(RentalEmailOrder, application_id)
+    if not application:
+        raise HTTPException(404, "application not found")
+    application.status = data.status
+    s.add(application)
+    s.commit()
+    s.refresh(application)
+    return _admin_booking_payload(application, s)
+
+
 @app.get("/api/admin/reports")
 def admin_reports(status: str | None = None, _: User = Depends(require_admin), s: Session = SessionDep):
     if status is not None and status not in {"open", "resolved", "rejected"}:
@@ -1548,6 +1661,186 @@ def _chat_history(s: Session, apiary_id: int, user: User) -> list[AiChatMessage]
         select(AiChatMessage).where(AiChatMessage.apiary_id == apiary_id, AiChatMessage.user_id == user.id)
         .order_by(AiChatMessage.created_at.desc(), AiChatMessage.id.desc()).limit(30)
     ).all()))
+
+
+def _message_payload(message: DirectMessage, s: Session) -> dict:
+    sender = s.get(User, message.sender_id)
+    return {
+        "id": message.id,
+        "conversation_id": message.conversation_id,
+        "sender_id": message.sender_id,
+        "sender": _user_payload(sender) if sender else None,
+        "body": message.body,
+        "created_at": message.created_at,
+        "read_at": message.read_at,
+    }
+
+
+def _conversation_payload(conversation: Conversation, user: User, s: Session) -> dict:
+    other_id = conversation.user_two_id if conversation.user_one_id == user.id else conversation.user_one_id
+    other = s.get(User, other_id)
+    last = s.exec(
+        select(DirectMessage).where(DirectMessage.conversation_id == conversation.id)
+        .order_by(DirectMessage.id.desc()).limit(1)
+    ).first()
+    unread = len(s.exec(
+        select(DirectMessage).where(
+            DirectMessage.conversation_id == conversation.id,
+            DirectMessage.sender_id != user.id,
+            DirectMessage.read_at.is_(None),
+        )
+    ).all())
+    listing = s.get(RentalListing, conversation.listing_id) if conversation.listing_id else None
+    return {
+        "id": conversation.id,
+        "other_user": _user_payload(other) if other else None,
+        "listing": {"id": listing.id, "title": listing.title} if listing else None,
+        "last_message": _message_payload(last, s) if last else None,
+        "unread_count": unread,
+        "updated_at": conversation.updated_at,
+    }
+
+
+@app.get("/api/messages/conversations")
+def list_conversations(user: User = Depends(require_active_user), s: Session = SessionDep):
+    conversations = s.exec(
+        select(Conversation).where(
+            (Conversation.user_one_id == user.id) | (Conversation.user_two_id == user.id)
+        ).order_by(Conversation.updated_at.desc())
+    ).all()
+    return [_conversation_payload(item, user, s) for item in conversations]
+
+
+@app.post("/api/messages/conversations", status_code=201)
+def create_conversation(data: ConversationCreate, user: User = Depends(require_active_user), s: Session = SessionDep):
+    if data.recipient_id == user.id:
+        raise HTTPException(400, "cannot message yourself")
+    recipient = s.get(User, data.recipient_id)
+    if not recipient or recipient.is_blocked:
+        raise HTTPException(404, "user not found")
+    listing = s.get(RentalListing, data.listing_id) if data.listing_id else None
+    if data.listing_id and (not listing or listing.owner_id not in {user.id, recipient.id}):
+        raise HTTPException(404, "listing not found")
+    low_id, high_id = sorted((user.id, recipient.id))
+    query = select(Conversation).where(
+        Conversation.user_one_id == low_id,
+        Conversation.user_two_id == high_id,
+    )
+    query = query.where(
+        Conversation.listing_id == data.listing_id
+        if data.listing_id is not None
+        else Conversation.listing_id.is_(None)
+    )
+    conversation = s.exec(query).first()
+    if not conversation:
+        conversation = Conversation(user_one_id=low_id, user_two_id=high_id, listing_id=data.listing_id)
+        s.add(conversation)
+        s.commit()
+        s.refresh(conversation)
+    return _conversation_payload(conversation, user, s)
+
+
+@app.get("/api/messages/conversations/{conversation_id}")
+def get_conversation(conversation_id: int, user: User = Depends(require_active_user), s: Session = SessionDep):
+    conversation = s.get(Conversation, conversation_id)
+    if not conversation or user.id not in {conversation.user_one_id, conversation.user_two_id}:
+        raise HTTPException(404, "conversation not found")
+    messages = s.exec(
+        select(DirectMessage).where(DirectMessage.conversation_id == conversation_id)
+        .order_by(DirectMessage.id).limit(500)
+    ).all()
+    now = datetime.now(timezone.utc)
+    for item in messages:
+        if item.sender_id != user.id and item.read_at is None:
+            item.read_at = now
+            s.add(item)
+    notifications = s.exec(select(UserNotification).where(
+        UserNotification.user_id == user.id,
+        UserNotification.href == f"/messages?conversation={conversation_id}",
+        UserNotification.read_at.is_(None),
+    )).all()
+    for item in notifications:
+        item.read_at = now
+        s.add(item)
+    s.commit()
+    return {"conversation": _conversation_payload(conversation, user, s), "messages": [_message_payload(item, s) for item in messages]}
+
+
+@app.post("/api/messages/conversations/{conversation_id}/messages", status_code=201)
+async def post_direct_message(conversation_id: int, data: DirectMessageCreate, user: User = Depends(require_active_user), s: Session = SessionDep):
+    conversation = s.get(Conversation, conversation_id)
+    if not conversation or user.id not in {conversation.user_one_id, conversation.user_two_id}:
+        raise HTTPException(404, "conversation not found")
+    other_id = conversation.user_two_id if conversation.user_one_id == user.id else conversation.user_one_id
+    other = s.get(User, other_id)
+    if not other or other.is_blocked:
+        raise HTTPException(403, "recipient is unavailable")
+    body = data.body.strip()
+    if not body:
+        raise HTTPException(422, "message cannot be blank")
+    message = DirectMessage(conversation_id=conversation_id, sender_id=user.id, body=body)
+    notification = UserNotification(
+        user_id=other_id,
+        kind="message",
+        title=f"Сообщение от {user.full_name}",
+        body=body[:300],
+        href=f"/messages?conversation={conversation_id}",
+    )
+    conversation.updated_at = datetime.now(timezone.utc)
+    s.add(message)
+    s.add(notification)
+    s.add(conversation)
+    s.commit()
+    s.refresh(message)
+    payload = _message_payload(message, s)
+    await _broadcast_message({user.id, other_id}, {"type": "message", "message": payload})
+    await _broadcast_message({other_id}, {"type": "notification", "notification": notification.model_dump(mode="json")})
+    return payload
+
+
+@app.get("/api/notifications")
+def list_notifications(user: User = Depends(require_active_user), s: Session = SessionDep):
+    items = s.exec(
+        select(UserNotification).where(UserNotification.user_id == user.id)
+        .order_by(UserNotification.created_at.desc()).limit(100)
+    ).all()
+    unread_count = len([item for item in items if item.read_at is None])
+    return {"items": items, "unread_count": unread_count}
+
+
+@app.patch("/api/notifications/{notification_id}")
+def update_notification(notification_id: int, data: NotificationUpdate, user: User = Depends(require_active_user), s: Session = SessionDep):
+    item = s.get(UserNotification, notification_id)
+    if not item or item.user_id != user.id:
+        raise HTTPException(404, "notification not found")
+    item.read_at = datetime.now(timezone.utc) if data.read else None
+    s.add(item)
+    s.commit()
+    s.refresh(item)
+    return item
+
+
+@app.websocket("/api/messages/ws")
+async def message_socket(websocket: WebSocket, token: str = Query(...)):
+    from .models import TrustedDevice
+    with Session(db.engine) as session:
+        device = session.exec(select(TrustedDevice).where(TrustedDevice.session_token_hash == digest(token))).first()
+        user = session.get(User, device.user_id) if device else None
+        user_id = user.id if user and not user.is_blocked else None
+    if user_id is None:
+        await websocket.close(code=4401)
+        return
+    await websocket.accept()
+    async with _chat_clients_lock:
+        _chat_clients[user_id].add(websocket)
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        async with _chat_clients_lock:
+            _chat_clients[user_id].discard(websocket)
 
 
 @app.get("/api/ai/chat")

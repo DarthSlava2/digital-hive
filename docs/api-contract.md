@@ -115,6 +115,22 @@ Trusted device хранит неизменный хеш device token отдел�
 
 Этап 2.3 добавляет внутреннюю функцию FFT-анализа `analyze_audio(samples, sample_rate_hz)`; она не является HTTP-эндпоинтом. `POST /api/readings` по-прежнему принимает агрегированные `sound_db` и `sound_freq_hz`, а модель `Reading` не хранит аудиосэмплы. Приём аудио и публикация результата FFT потребуют отдельного согласования формата/жизненного цикла данных; отдельный endpoint запланирован, но путь и схема пока не утверждены.
 
+### Аккаунты, модерация и сообщения
+| Метод | Маршрут | Контракт |
+|---|---|---|
+| POST | `/api/auth/moderator` | локальный учебный вход только при `DIGITAL_HIVE_LOCAL_DEMO=1` и loopback-клиенте; тело `{"username":"moderator","password":"1234"}`; возвращает bearer `access_token` и admin-профиль |
+| GET | `/api/admin/applications` | список заявок, требует admin-пользователя |
+| PATCH | `/api/admin/applications/{id}` | тело `{"status":"processed"}` или `{"status":"new"}` |
+| GET | `/api/admin/users` | список аккаунтов для модерации, требует admin-пользователя |
+| PATCH | `/api/admin/users/{id}/block` | тело `{"is_blocked":true,"block_reason":"..."}`; admin не может заблокировать себя |
+| GET | `/api/messages/conversations` | авторизованный список диалогов с `other_user`, объявлением, последним сообщением и `unread_count` |
+| POST | `/api/messages/conversations` | тело `{"recipient_id":1,"listing_id":2}`; создаёт или возвращает сохранённый диалог |
+| GET | `/api/messages/conversations/{id}` | сообщения диалога; доступ только его участникам, входящие сообщения помечаются прочитанными |
+| POST | `/api/messages/conversations/{id}/messages` | тело `{"body":"..."}`; сохраняет сообщение и уведомление получателя |
+| GET | `/api/notifications` | сохранённые уведомления текущего пользователя и `unread_count` |
+| PATCH | `/api/notifications/{id}` | тело `{"read":true}` или `{"read":false}` |
+| WS | `/api/messages/ws?token=...` | WebSocket bearer session token; событие `{"type":"message","message":{...}}` для участников и `{"type":"notification","notification":{...}}` получателю |
+
 ## Запланировано
 | Метод | Путь | Этап |
 |---|---|---|

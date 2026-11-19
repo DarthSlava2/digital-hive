@@ -108,3 +108,85 @@ def test_user_write_requires_active_authenticated_user(client):
     guest.cookies.clear()
     response = guest.post("/api/reports", json={"target_user_id": 1, "reason": "spam", "description": "x"})
     assert response.status_code == 401
+
+
+def test_messages_are_persisted_and_notify_recipient(client):
+    with Session(db.engine) as session:
+        recipient = User(email="recipient@example.com", full_name="Recipient")
+        outsider = User(email="outsider@example.com", full_name="Outsider")
+        session.add(recipient)
+        session.add(outsider)
+        session.commit()
+        session.refresh(recipient)
+        recipient_id, outsider_id = recipient.id, outsider.id
+
+    created = client.post("/api/messages/conversations", json={"recipient_id": recipient_id})
+    assert created.status_code == 201
+    conversation_id = created.json()["id"]
+    sent = client.post(f"/api/messages/conversations/{conversation_id}/messages", json={"body": "Привет, расскажите о пасеке"})
+    assert sent.status_code == 201
+    assert sent.json()["body"] == "Привет, расскажите о пасеке"
+
+    recipient_token = "recipient-session"
+    with Session(db.engine) as session:
+        session.add(TrustedDevice(user_id=recipient_id, device_token_hash=hashlib.sha256(b"recipient-device").hexdigest(),
+                                  session_token_hash=hashlib.sha256(recipient_token.encode()).hexdigest(), ip_address="testclient"))
+        session.commit()
+    recipient_client = client.__class__(client.app)
+    recipient_client.headers.update({"Authorization": f"Bearer {recipient_token}"})
+    assert recipient_client.get("/api/notifications").json()["unread_count"] == 1
+    assert recipient_client.get(f"/api/messages/conversations/{conversation_id}").json()["messages"][0]["body"] == sent.json()["body"]
+    assert recipient_client.get("/api/notifications").json()["unread_count"] == 0
+
+    outsider_token = "outsider-session"
+    with Session(db.engine) as session:
+        session.add(TrustedDevice(user_id=outsider_id, device_token_hash=hashlib.sha256(b"outsider-device").hexdigest(),
+                                  session_token_hash=hashlib.sha256(outsider_token.encode()).hexdigest(), ip_address="testclient"))
+        session.commit()
+    outsider_client = client.__class__(client.app)
+    outsider_client.headers.update({"Authorization": f"Bearer {outsider_token}"})
+    assert outsider_client.get(f"/api/messages/conversations/{conversation_id}").status_code == 404
+
+
+def test_demo_moderator_login_is_loopback_opt_in(client, monkeypatch):
+    monkeypatch.setenv("DIGITAL_HIVE_LOCAL_DEMO", "1")
+    response = client.post("/api/auth/moderator", json={"username": "moderator", "password": "1234"})
+    assert response.status_code == 200
+    assert response.json()["user"]["role"] == "admin"
+    assert client.post("/api/auth/moderator", json={"username": "moderator", "password": "wrong"}).status_code == 401
+    monkeypatch.delenv("DIGITAL_HIVE_LOCAL_DEMO")
+    assert client.post("/api/auth/moderator", json={"username": "moderator", "password": "1234"}).status_code == 404
+
+
+def test_realtime_message_and_notification_are_broadcast(client):
+    import asyncio
+
+    from app import main
+
+    recipient_token = "realtime-recipient-session"
+    with Session(db.engine) as session:
+        recipient = User(email="realtime@example.com", full_name="Realtime")
+        session.add(recipient)
+        session.commit()
+        session.refresh(recipient)
+        session.add(TrustedDevice(user_id=recipient.id, device_token_hash=hashlib.sha256(b"realtime-device").hexdigest(),
+                                  session_token_hash=hashlib.sha256(recipient_token.encode()).hexdigest(), ip_address="testclient"))
+        session.commit()
+        recipient_id = recipient.id
+    conversation = client.post("/api/messages/conversations", json={"recipient_id": recipient_id}).json()
+    with client.websocket_connect(f"/api/messages/ws?token={recipient_token}") as socket:
+        assert socket is not None
+    class Socket:
+        def __init__(self):
+            self.events = []
+
+        async def send_json(self, payload):
+            self.events.append(payload)
+
+    socket = Socket()
+    main._chat_clients[recipient_id].add(socket)
+    try:
+        asyncio.run(main._broadcast_message({recipient_id}, {"type": "message", "message": {"conversation_id": conversation["id"]}}))
+        assert socket.events == [{"type": "message", "message": {"conversation_id": conversation["id"]}}]
+    finally:
+        main._chat_clients[recipient_id].discard(socket)
