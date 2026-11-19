@@ -75,8 +75,22 @@ if not exist "node_modules" (
     )
 )
 
+cd /d "%ROOT%apps\worker-web"
+if not exist "node_modules" (
+    echo Installing worker portal dependencies...
+    call npm.cmd install
+    if errorlevel 1 (
+        echo Worker portal dependency installation failed.
+        pause
+        exit /b 1
+    )
+)
+
 echo Starting the website at http://localhost:3000
-call npm.cmd run dev
+start "Digital Hive Worker Portal" cmd /k "cd /d ""%ROOT%apps\worker-web"" && npm.cmd run dev -- -p 3002"
+echo Starting the worker portal at http://localhost:3002
+cd /d "%ROOT%apps\web"
+call npm.cmd run dev -- -p 3000
 if errorlevel 1 (
     echo The website stopped with an error.
     pause

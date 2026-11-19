@@ -335,6 +335,15 @@ class UserNotification(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow, index=True)
 
 
+class PushSubscription(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    endpoint: str = Field(unique=True, index=True)
+    p256dh: str
+    auth: str
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 class RentalOrder(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     listing_id: int = Field(foreign_key="rentallisting.id", index=True)

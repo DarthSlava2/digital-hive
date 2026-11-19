@@ -27,6 +27,17 @@ def test_worker_login_dashboard_and_task_isolation(client, hive, monkeypatch):
         "description": "Проверить крышку", "due_at": (datetime.now(timezone.utc) + timedelta(hours=4)).isoformat(),
     })
     assert task_response.status_code == 201
+    headers = {"Authorization": f"Bearer {worker_response.json()['access_token']}"}
+    subscription = {"endpoint": "https://push.example/subscription/worker-1", "keys": {"p256dh": "public-key", "auth": "auth-key"}}
+    assert client.post("/api/push/subscriptions", headers=headers, json=subscription).status_code == 201
+    assert client.post("/api/push/subscriptions", headers=headers, json=subscription).status_code == 201
+    assert client.get("/api/push/public-key").status_code == 200
+    notifications = client.get("/api/notifications", headers=headers)
+    assert notifications.status_code == 200
+    assert notifications.json()["unread_count"] == 1
+    assert notifications.json()["items"][0]["kind"] == "task"
+    notification_id = notifications.json()["items"][0]["id"]
+    assert client.patch(f"/api/notifications/{notification_id}", headers=headers, json={"read": True}).json()["read_at"]
     login = client.post("/api/auth/worker", json={"login": "IVAN", "password": "StrongHive!2026"})
     assert login.status_code == 200
     assert login.json()["user"]["role"] == "worker"
@@ -42,6 +53,12 @@ def test_worker_login_dashboard_and_task_isolation(client, hive, monkeypatch):
     assert client.get("/api/tasks", headers=headers).json()[0]["worker_id"] == worker["id"]
     profile = client.get("/api/worker-portal/me", headers=headers)
     assert profile.status_code == 200 and profile.json()["connected"] is True
+    updated_profile = client.patch("/api/worker-portal/me", headers=headers, json={
+        "full_name": "Иван Новый", "login": "ivan_new", "avatar_url": "/static/uploads/worker.png",
+    })
+    assert updated_profile.status_code == 200
+    assert updated_profile.json()["avatar_url"] == "/static/uploads/worker.png"
+    assert client.post("/api/auth/worker", json={"login": "ivan_new", "password": "StrongHive!2026"}).status_code == 200
 
     outsider = client.patch("/api/workers/tasks/9999", headers=headers, json={"status": "done"})
     assert outsider.status_code == 404

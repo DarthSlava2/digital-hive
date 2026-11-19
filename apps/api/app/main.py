@@ -30,7 +30,7 @@ from . import db
 from .db import get_session, init_db
 from .llm import LLMConfigurationError, LLMProviderError, answer_beekeeping_question, generate_advice, structure_voice_journal, _config, _request_json
 from .ai_assistant import OUT_OF_SCOPE_REPLY, assistant_prompt, build_apiary_context, check_rate_limit, clean_message, guard_message, is_apiary_topic, sanitize_output
-from .models import AiChatMessage, Alert, Apiary, ApiaryCreate, ApiaryUpdate, ApiaryPhoto, ApiaryPhotoCreate, ApiaryPhotoUpdate, ApiaryRental, BusinessEntry, Conversation, DirectMessage, Hive, HiveCreate, HiveDevice, HiveDeviceCreate, HiveMedia, HiveMediaCreate, HiveProfileUpdate, JournalEntry, JournalEntryCreate, PesticideField, Reading, ReadingIn, RentalEmailAccess, RentalEmailOrder, RentalListing, RentalListingPhoto, RentalReview, RentalReviewPhoto, UserNotification, UserReport, Task, TaskCreate, User, TrustedDevice, AuthOtpCode, Worker, WorkerRegistration, WorkShift, WorkerPayment
+from .models import AiChatMessage, Alert, Apiary, ApiaryCreate, ApiaryUpdate, ApiaryPhoto, ApiaryPhotoCreate, ApiaryPhotoUpdate, ApiaryRental, BusinessEntry, Conversation, DirectMessage, Hive, HiveCreate, HiveDevice, HiveDeviceCreate, HiveMedia, HiveMediaCreate, HiveProfileUpdate, JournalEntry, JournalEntryCreate, PesticideField, PushSubscription, Reading, ReadingIn, RentalEmailAccess, RentalEmailOrder, RentalListing, RentalListingPhoto, RentalReview, RentalReviewPhoto, UserNotification, UserReport, Task, TaskCreate, User, TrustedDevice, AuthOtpCode, Worker, WorkerRegistration, WorkShift, WorkerPayment
 from .rental_email import RentalEmailConfigurationError, digest, matches, new_code, new_token, send_verification_code
 from .weather import WeatherProviderError, get_weather
 from .voice import STTConfigurationError, STTProviderError, transcribe_audio
@@ -53,6 +53,10 @@ app.add_middleware(
         "http://127.0.0.1:3001",
         "http://localhost:3002",
         "http://127.0.0.1:3002",
+        "http://localhost:3003",
+        "http://127.0.0.1:3003",
+        "http://localhost:3001",
+        "http://127.0.0.1:3001",
     ],
     allow_credentials=True,
     allow_methods=["*"],
@@ -252,6 +256,13 @@ class WorkerRegister(BaseModel):
     full_name: str = Field(min_length=3, max_length=120)
     login: str = Field(min_length=3, max_length=80, pattern=r"^[a-zA-Z0-9._-]+$")
     password: str = Field(min_length=8, max_length=128)
+
+
+class WorkerProfileUpdate(BaseModel):
+    full_name: str = Field(min_length=3, max_length=120)
+    login: str = Field(min_length=3, max_length=80, pattern=r"^[a-zA-Z0-9._-]+$")
+    password: str | None = Field(default=None, min_length=8, max_length=128)
+    avatar_url: str | None = Field(default=None, max_length=2048)
 class WorkerConnect(BaseModel):
     invite_code: str = Field(min_length=6, max_length=32)
     apiary_id: int
@@ -336,6 +347,11 @@ class DirectMessageCreate(BaseModel):
 
 class NotificationUpdate(BaseModel):
     read: bool = True
+
+
+class PushSubscriptionCreate(BaseModel):
+    endpoint: str = Field(min_length=1, max_length=2048)
+    keys: dict[str, str]
 
 
 class ProfilePatch(BaseModel):
@@ -792,15 +808,88 @@ def worker_register(data: WorkerRegister, request: Request, response: Response, 
     return {"registration_id": registration.id, "invite_code": invite_code, "full_name": account.full_name, **session}
 
 
+@app.get("/api/push/public-key")
+def push_public_key():
+    return {"public_key": os.getenv("VAPID_PUBLIC_KEY", "")}
+
+
+@app.post("/api/push/subscriptions", status_code=201)
+def save_push_subscription(data: PushSubscriptionCreate, user: User = Depends(require_active_user), s: Session = SessionDep):
+    if not data.keys.get("p256dh") or not data.keys.get("auth"):
+        raise HTTPException(422, "invalid push keys")
+    item = s.exec(select(PushSubscription).where(PushSubscription.endpoint == data.endpoint)).first()
+    if item and item.user_id != user.id:
+        item.user_id = user.id
+    if not item:
+        item = PushSubscription(user_id=user.id, endpoint=data.endpoint, p256dh=data.keys["p256dh"], auth=data.keys["auth"])
+    else:
+        item.p256dh, item.auth = data.keys["p256dh"], data.keys["auth"]
+    s.add(item)
+    s.commit()
+    return {"subscribed": True}
+
+
+async def _send_push(user_id: int, notification: UserNotification, s: Session) -> None:
+    if not all(os.getenv(name) for name in ("VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "VAPID_CLAIMS_EMAIL")):
+        return
+    try:
+        from pywebpush import WebPushException, webpush
+        subscriptions = s.exec(select(PushSubscription).where(PushSubscription.user_id == user_id)).all()
+        for sub in subscriptions:
+            try:
+                await asyncio.to_thread(
+                    webpush,
+                    {"endpoint": sub.endpoint, "keys": {"p256dh": sub.p256dh, "auth": sub.auth}},
+                    jsonable_encoder({"title": notification.title, "body": notification.body, "href": notification.href}),
+                    vapid_private_key=os.environ["VAPID_PRIVATE_KEY"],
+                    vapid_claims={"sub": os.environ["VAPID_CLAIMS_EMAIL"]},
+                )
+            except WebPushException as exc:
+                if getattr(exc.response, "status_code", None) in (404, 410):
+                    s.delete(sub)
+            except Exception:
+                continue
+    except ImportError:
+        return
+    s.commit()
+
+
 @app.get("/api/worker-portal/me")
 def worker_portal_me(user: User = Depends(require_active_user), s: Session = SessionDep):
     worker = s.exec(select(Worker).where(Worker.account_user_id == user.id, Worker.active.is_(True))).first()
     registration = s.exec(select(WorkerRegistration).where(WorkerRegistration.account_user_id == user.id, WorkerRegistration.active.is_(True))).first()
     if not worker and not registration:
         raise HTTPException(403, "worker account required")
-    return {"worker_id": worker.id if worker else None, "full_name": user.full_name, "invite_code": registration.invite_code if registration else None,
+    return {"worker_id": worker.id if worker else None, "full_name": user.full_name, "login": registration.login if registration else (worker.login if worker else ""), "avatar_url": user.avatar_url, "invite_code": registration.invite_code if registration else None,
             "connected": worker is not None, "position": worker.position if worker else None,
             "apiary_name": s.get(Apiary, worker.apiary_id).name if worker and s.get(Apiary, worker.apiary_id) else None}
+
+
+@app.patch("/api/worker-portal/me")
+def update_worker_portal_me(data: WorkerProfileUpdate, user: User = Depends(require_active_user), s: Session = SessionDep):
+    registration = s.exec(select(WorkerRegistration).where(WorkerRegistration.account_user_id == user.id)).first()
+    worker = _worker_account(s, user)
+    if not registration or (not registration.active and not worker):
+        raise HTTPException(403, "worker account required")
+    login = data.login.strip().casefold()
+    duplicate_registration = s.exec(select(WorkerRegistration).where(WorkerRegistration.login == login, WorkerRegistration.id != registration.id)).first()
+    duplicate_worker = s.exec(select(Worker).where(Worker.login == login, Worker.account_user_id != user.id)).first()
+    if duplicate_registration or duplicate_worker:
+        raise HTTPException(409, "login is already in use")
+    if data.password and _password_is_too_simple(data.password):
+        raise HTTPException(422, "password is too simple")
+    registration.login = login
+    user.full_name = data.full_name.strip()
+    user.avatar_url = data.avatar_url
+    if data.password:
+        user.password_hash = _password_hash(data.password)
+    if worker:
+        worker.login = login
+        s.add(worker)
+    s.add(registration)
+    s.add(user)
+    s.commit()
+    return {"full_name": user.full_name, "login": login, "avatar_url": user.avatar_url}
 
 
 @app.post("/api/worker-portal/connect")
@@ -2100,6 +2189,7 @@ async def post_direct_message(conversation_id: int, data: DirectMessageCreate, u
     payload = _message_payload(message, s)
     await _broadcast_message({user.id, other_id}, {"type": "message", "message": payload})
     await _broadcast_message({other_id}, {"type": "notification", "notification": notification.model_dump(mode="json")})
+    await _send_push(other_id, notification, s)
     return payload
 
 
@@ -2357,7 +2447,7 @@ def complete_task(task_id: int, s: Session = SessionDep):
 def _worker_payload(worker: Worker, s: Session) -> dict:
     account = s.get(User, worker.account_user_id)
     apiary = s.get(Apiary, worker.apiary_id) if worker.apiary_id else None
-    return {**worker.model_dump(), "full_name": account.full_name if account else "", "apiary_name": apiary.name if apiary else ""}
+    return {**worker.model_dump(), "full_name": account.full_name if account else "", "avatar_url": account.avatar_url if account else None, "apiary_name": apiary.name if apiary else ""}
 
 
 @app.get("/api/workers")
@@ -2391,6 +2481,10 @@ def update_worker(worker_id: int, data: WorkerUpdate, user: User = Depends(requi
             raise HTTPException(422, "password is too simple")
         account.password_hash = _password_hash(data.password)
     worker.login = login
+    registration = s.exec(select(WorkerRegistration).where(WorkerRegistration.account_user_id == worker.account_user_id)).first()
+    if registration:
+        registration.login = login
+        s.add(registration)
     worker.position = data.position.strip()
     worker.apiary_id = data.apiary_id
     worker.salary_per_shift = data.salary_per_shift
@@ -2417,7 +2511,7 @@ def deactivate_worker(worker_id: int, user: User = Depends(require_active_user),
 
 
 @app.post("/api/workers/tasks", status_code=201)
-def assign_worker_task(data: WorkerTaskCreate, user: User = Depends(require_active_user), s: Session = SessionDep):
+async def assign_worker_task(data: WorkerTaskCreate, user: User = Depends(require_active_user), s: Session = SessionDep):
     if _worker_account(s, user):
         raise HTTPException(403, "owner account required")
     worker = s.get(Worker, data.worker_id)
@@ -2429,7 +2523,19 @@ def assign_worker_task(data: WorkerTaskCreate, user: User = Depends(require_acti
     s.add(task)
     s.commit()
     s.refresh(task)
-    return task
+    notification = UserNotification(user_id=worker.account_user_id, kind="task", title="Новое задание",
+        body=f"{task.title} · улей № {hive.number}", href="/worker")
+    s.add(notification)
+    s.commit()
+    s.refresh(notification)
+    await _broadcast_message({worker.account_user_id}, {"type": "notification", "notification": notification.model_dump(mode="json")})
+    await _send_push(worker.account_user_id, notification, s)
+    saved_task = s.exec(select(Task).where(Task.worker_id == worker.id).order_by(Task.id.desc())).first()
+    result = saved_task or task
+    return {"id": result.id, "hive_id": result.hive_id, "worker_id": result.worker_id, "assignee": result.assignee,
+            "title": result.title, "description": result.description, "due_at": result.due_at,
+            "remind_at": result.remind_at, "done": result.done, "status": result.status,
+            "completed_at": result.completed_at, "completion_note": result.completion_note}
 
 
 @app.patch("/api/workers/tasks/{task_id}")

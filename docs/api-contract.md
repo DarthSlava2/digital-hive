@@ -83,8 +83,8 @@ Email заказов и коды доступа хранятся отдельн�
 | POST | `/api/auth/login` | тело `{"email":"...","password":"..."}`; проверяет пароль и отправляет одноразовый код по SMTP даже для доверенного устройства; для старого аккаунта без `password_hash` принимает новый сложный пароль и сохраняет его только после подтверждения email; доверенная сессия не обходится |
 | POST | `/api/auth/login/verify` | тело `{"email":"...","code":"000000"}`; проверяет OTP, выдаёт сессию и HttpOnly cookies |
 | POST | `/api/auth/worker` | отдельный вход работника по `login` и `password`, без email/OTP; возвращает bearer-сессию |
-| GET/POST | `/api/workers` | список работников владельца / создание учётной записи работника по логину и паролю с привязкой к пасеке |
-| PATCH/DELETE | `/api/workers/{worker_id}` | обновление карточки работника / деактивация его аккаунта; доступно владельцу |
+| GET | `/api/workers` | список подключённых работников владельца; карточка содержит `full_name`, `position`, `login`, `apiary_id`, `salary_per_shift` и `avatar_url` из профиля аккаунта |
+| PATCH/DELETE | `/api/workers/{worker_id}` | владелец обновляет `full_name`, `login`, `position`, `apiary_id`, `salary_per_shift` либо деактивирует подключённый аккаунт |
 | POST | `/api/workers/tasks` | назначение работнику задачи, привязанной к улью его пасеки |
 | PATCH | `/api/workers/tasks/{task_id}` | обновление статуса назначенной задачи; рабочий может менять только свою |
 | GET | `/api/worker/dashboard` | данные рабочего кабинета: только назначенная пасека, её ульи/последние показания/тревоги, задачи и начисления |
@@ -175,6 +175,7 @@ The standalone worker portal is `apps/worker-web` (default URL `http://localhost
 | POST | `/api/worker-portal/register` | `{full_name, login, password}`; creates a worker account and single-use connection code; response includes `registration_id`, `invite_code`, `full_name`, bearer `access_token`, and session fields. |
 | POST | `/api/auth/worker` | `{login, password}`; worker login without email/OTP; returns a session, `connected`, and an `invite_code` while the account is not connected. |
 | GET | `/api/worker-portal/me` | Current worker registration and connection state; the invite code is returned only while registration is active. |
+| PATCH | `/api/worker-portal/me` | Worker updates `full_name`, `login`, optional `password`, and `avatar_url`; password complexity is validated. |
 | POST | `/api/workers/connect` | Owner-only `{invite_code, apiary_id, position, salary_per_shift}`; consumes the code and associates the account with one apiary. |
 | GET | `/api/worker/dashboard` | Connected worker's tasks, apiary scheme, latest readings, alerts, shifts, and payments. |
 | GET/POST | `/api/work-shifts` | Owner lists shifts by `apiary_id` or starts a shift with `{worker_id, apiary_id, started_at?, amount, note}`. A worker may have only one open shift. |
@@ -182,4 +183,12 @@ The standalone worker portal is `apps/worker-web` (default URL `http://localhost
 | GET/POST | `/api/worker-payments` | Owner lists payouts by `apiary_id` or creates `{shift_id, note}` for a closed shift. Only one payout may be created per shift. |
 | PATCH | `/api/worker-payments/{payment_id}` | Owner marks a payout `{status: "paid"}`; the related shift becomes paid. |
 
+When the owner assigns a worker task, the API persists a `task` notification, broadcasts it over the worker's authenticated WebSocket, and sends browser push when VAPID is configured.
+
 Worker registration, shifts, and payouts are stored in SQLite and survive API restarts. The worker portal is a separate Next.js application; set `NEXT_PUBLIC_WORKER_PORTAL_URL` in the owner app when deploying to a different host.
+
+### Browser push notifications
+| GET | `/api/push/public-key` | Returns configured VAPID public key (empty when push is not configured). |
+| POST | `/api/push/subscriptions` | Authenticated browser subscription `{endpoint, keys:{p256dh,auth}}`, persisted per user. |
+
+Set `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_CLAIMS_EMAIL` in the API environment. The worker portal service worker receives task notifications and opens the task dashboard on click. Realtime events continue over `/api/messages/ws`. Push delivery uses `pywebpush`; expired subscriptions are removed. Never commit VAPID private keys.

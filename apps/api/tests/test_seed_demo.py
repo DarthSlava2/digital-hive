@@ -5,7 +5,7 @@ import pytest
 from sqlmodel import Session, select
 
 from app import db
-from app.models import Alert, JournalEntry, PesticideField, RentalEmailOrder, RentalListing, RentalListingPhoto, Reading, Task
+from app.models import Alert, ApiaryRental, JournalEntry, PesticideField, RentalEmailOrder, RentalListing, RentalListingPhoto, Reading, Task, User
 from app.seed_demo import DemoClient, seed_demo
 
 
@@ -54,9 +54,15 @@ def test_demo_seed_is_complete_and_idempotent(client, monkeypatch):
         assert len(session.exec(select(Alert).where(Alert.resolved.is_(False))).all()) >= 1
         assert len(session.exec(select(Task)).all()) == 3
         assert len(session.exec(select(JournalEntry)).all()) == 3
-        assert len(session.exec(select(RentalListing)).all()) == 2
+        assert len(session.exec(select(RentalListing)).all()) == 8
         listings = session.exec(select(RentalListing)).all()
         assert all(session.exec(select(RentalListingPhoto).where(RentalListingPhoto.listing_id == item.id)).all() for item in listings)
+        sellers = session.exec(select(User).where(User.email.like("demo.seller%@digital-hive.local"))).all()
+        assert len(sellers) == 6
+        assert all(len(session.exec(select(RentalListing).where(RentalListing.owner_id == seller.id)).all()) == 1 for seller in sellers)
+        demo_user = session.exec(select(User).where(User.email == "user@digital-hive.local")).first()
+        assert len(session.exec(select(ApiaryRental).where(ApiaryRental.owner_id == demo_user.id)).all()) == 1
+        assert len(session.exec(select(PesticideField)).all()) == 3
         pesticide = session.exec(select(PesticideField).where(PesticideField.name == "Демо-обработка · поле 3")).first()
         assert pesticide is not None
         # The treatment plot is roughly 1.5-2 km from the first demo apiary.

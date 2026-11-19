@@ -53,6 +53,30 @@ export function Sidebar() {
   const [adminCount, setAdminCount] = useState(0);
   const [messageCount, setMessageCount] = useState(0);
   const [accountNotifications, setAccountNotifications] = useState<{ id: number; title: string; body: string; href: string; read_at?: string | null; created_at: string }[]>([]);
+  const markNotificationRead = (item: { id: number; read_at?: string | null }) => { if (item.read_at) return; setAccountNotifications((current) => current.map((row) => row.id === item.id ? { ...row, read_at: new Date().toISOString() } : row)); setMessageCount((count) => Math.max(0, count - 1)); void request(`/api/notifications/${item.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ read: true }) }); };
+
+  useEffect(() => {
+    if (!open || !user) return;
+    const root = document.querySelector(".notification-list");
+    if (!root) return;
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting || entry.intersectionRatio < 0.6) continue;
+        const element = entry.target as HTMLElement;
+        const id = Number(element.dataset.notificationId ?? element.dataset.alertId);
+        if (element.dataset.notificationId) {
+          const item = accountNotifications.find((row) => row.id === id);
+          if (item) markNotificationRead(item);
+        } else if (!readIds.includes(id)) {
+          const next = [...readIds, id];
+          setReadIds(next);
+          localStorage.setItem("digital-hive-read-alerts", JSON.stringify(next));
+        }
+      }
+    }, { root, threshold: 0.6 });
+    root.querySelectorAll("[data-notification-id], [data-alert-id]").forEach((node) => observer.observe(node));
+    return () => observer.disconnect();
+  }, [open, user, accountNotifications, readIds]);
 
   useEffect(() => {
     let cancelled = false;
@@ -143,7 +167,7 @@ export function Sidebar() {
             <label>Улей<select value={hive} onChange={(event) => setHive(event.target.value)}><option value="all">Все ульи</option>{Array.from(new Set(alerts.map((item) => item.hive_id))).map((id) => <option key={id} value={id}>Улей № {id}</option>)}</select></label>
             <label>Дата<input type="date" value={date} onChange={(event) => setDate(event.target.value)} /></label>
           </div>
-          <div className="notification-list">{user && accountNotifications.map((item) => <Link key={`account-${item.id}`} href={item.href} className={item.read_at ? "notification-read" : "notification-unread"} onClick={() => { if (!item.read_at) void request(`/api/notifications/${item.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ read: true }) }).then(() => { setAccountNotifications((current) => current.map((row) => row.id === item.id ? { ...row, read_at: new Date().toISOString() } : row)); setMessageCount((count) => Math.max(0, count - 1)); }); setOpen(false); }}><strong>{item.title}</strong><span>{item.body}</span><time>{new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "short" }).format(new Date(item.created_at))}</time></Link>)}{loadError ? <p role="status">Не удалось загрузить уведомления.</p> : visibleAlerts.length ? visibleAlerts.map((item) => <Link key={item.id} href={`/alerts?hive_id=${item.hive_id}&resolved=${item.resolved}`} onClick={() => { const next = Array.from(new Set([...readIds, item.id])); setReadIds(next); localStorage.setItem("digital-hive-read-alerts", JSON.stringify(next)); setOpen(false); }}><strong>Улей № {item.hive_id}</strong><span>{item.message}</span><time>{new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "short" }).format(new Date(item.ts))}</time></Link>) : !accountNotifications.length && <p>Уведомлений нет</p>}</div>
+          <div className="notification-list">{user && accountNotifications.filter((item) => filter === "all" || (filter === "read") === Boolean(item.read_at)).map((item) => <Link key={`account-${item.id}`} data-notification-id={item.id} href={item.href} className={item.read_at ? "notification-read" : "notification-unread"} onMouseEnter={() => markNotificationRead(item)} onFocus={() => markNotificationRead(item)} onClick={() => { markNotificationRead(item); setOpen(false); }}><strong>{item.title}</strong><span>{item.body}</span><time>{new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "short" }).format(new Date(item.created_at))}</time></Link>)}{loadError ? <p role="status">Не удалось загрузить уведомления.</p> : visibleAlerts.length ? visibleAlerts.map((item) => <Link key={item.id} data-alert-id={item.id} href={`/alerts?hive_id=${item.hive_id}&resolved=${item.resolved}`} onMouseEnter={() => { const next = Array.from(new Set([...readIds, item.id])); setReadIds(next); localStorage.setItem("digital-hive-read-alerts", JSON.stringify(next)); }} onFocus={() => { const next = Array.from(new Set([...readIds, item.id])); setReadIds(next); localStorage.setItem("digital-hive-read-alerts", JSON.stringify(next)); }} onClick={() => { const next = Array.from(new Set([...readIds, item.id])); setReadIds(next); localStorage.setItem("digital-hive-read-alerts", JSON.stringify(next)); setOpen(false); }}><strong>Улей № {item.hive_id}</strong><span>{item.message}</span><time>{new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "short" }).format(new Date(item.ts))}</time></Link>) : !accountNotifications.length && !visibleAlerts.length && <p>Уведомлений нет</p>}</div>
         </section></div>}
         <button className="sidebar-utility" type="button" aria-expanded={globalSearchOpen} onClick={() => setGlobalSearchOpen((value) => !value)}><span aria-hidden="true">⌕</span> Поиск</button>
         {globalSearchOpen && <div className="global-search"><label>Поиск по страницам<input autoFocus type="search" value={searchText} onChange={(event) => setSearchText(event.target.value)} placeholder="Раздел или сервис" /></label><div>{[...navigation.map(({ label, href }) => ({ label, href })), ...services].filter((item) => !searchText || item.label.toLocaleLowerCase("ru-RU").includes(searchText.toLocaleLowerCase("ru-RU"))).map((item) => <Link key={item.href} href={item.href} onClick={() => setGlobalSearchOpen(false)}>{item.label}</Link>)}</div></div>}

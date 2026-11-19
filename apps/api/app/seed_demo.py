@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
-from sqlmodel import select
+from sqlmodel import Session, select
 
 from simulator.simulator import ApiError, ApiClient, ensure_demo_structure
 
@@ -59,11 +59,17 @@ def seed_demo(client: DemoClient) -> dict[str, int]:
         from . import db
         from .models import PesticideField
         with Session(db.engine) as session:
-            field = session.exec(select(PesticideField).where(PesticideField.name == "Демо-обработка · поле 3")).first()
-            if not field:
-                field = PesticideField(name="Демо-обработка · поле 3", owner="Демо-агрохозяйство", chemical="Средство защиты растений (демо)", hazard_class=2, treated_at=datetime.now(timezone.utc) - timedelta(hours=4), safe_after=datetime.now(timezone.utc) + timedelta(days=2))
-            field.polygon = [[54.707, 56.231], [54.707, 56.238], [54.712, 56.238], [54.712, 56.231]]
-            session.add(field)
+            for index, polygon in enumerate((
+                [[54.721, 56.212], [54.721, 56.220], [54.726, 56.220], [54.726, 56.212]],
+                [[54.713, 56.224], [54.713, 56.230], [54.718, 56.230], [54.718, 56.224]],
+                [[54.707, 56.231], [54.707, 56.238], [54.712, 56.238], [54.712, 56.231]],
+            ), start=1):
+                name = f"Демо-обработка · поле {index}"
+                field = session.exec(select(PesticideField).where(PesticideField.name == name)).first()
+                if not field:
+                    field = PesticideField(name=name, owner="Демо-агрохозяйство", chemical="Средство защиты растений (демо)", hazard_class=1 + index % 3, treated_at=datetime.now(timezone.utc) - timedelta(hours=index * 4), safe_after=datetime.now(timezone.utc) + timedelta(days=index))
+                field.polygon = polygon
+                session.add(field)
             session.commit()
     apiaries = {item["name"]: item for item in client.get("/api/apiaries")}
     for name, region, lat, lon, address, description, honey_plants in (
@@ -80,6 +86,8 @@ def seed_demo(client: DemoClient) -> dict[str, int]:
                 "region": region, "lat": lat, "lon": lon, "address": address,
                 "description": description, "honey_plants": honey_plants,
             })
+    if os.getenv("DIGITAL_HIVE_LOCAL_DEMO") == "1":
+        _seed_local_marketplace()
     for index, hive in enumerate(hives):
         profile = client.get(f"/api/hives/{hive.id}/profile")
         if profile.get("queen_year") is None:
@@ -92,11 +100,6 @@ def seed_demo(client: DemoClient) -> dict[str, int]:
         if not profile.get("devices"):
             client.post(f"/api/hives/{hive.id}/devices", {
                 "name": "Датчик улья", "status": "active", "battery_percent": 65 + index % 36,
-            })
-        if not profile.get("photos"):
-            client.post(f"/api/hives/{hive.id}/media", {
-                "kind": "photo", "url": "https://images.unsplash.com/photo-1587049352851-8d4e89133924?w=800",
-                "title": "Осмотр улья",
             })
         if not profile.get("audio"):
             client.post(f"/api/hives/{hive.id}/media", {
@@ -224,6 +227,59 @@ def seed_demo(client: DemoClient) -> dict[str, int]:
     if getattr(client, "access_token", None):
         print(f"Демо-токен арендатора: {client.access_token}", file=sys.stderr)
     return result
+
+
+def _seed_local_marketplace() -> None:
+    from . import db
+    from .main import _password_hash
+    from .models import Apiary, ApiaryRental, Hive, RentalListing, RentalListingPhoto, User
+    from datetime import date
+
+    names = [
+        ("Анна Соколова", "Липовый берег", "Башкортостан", "Пасека на опушке липового леса с подъездом для легкового автомобиля."),
+        ("Илья Морозов", "Медовая поляна", "Татарстан", "Небольшая пасека рядом с разнотравьем и чистым ручьём."),
+        ("Мария Воронцова", "Тихая долина", "Удмуртия", "Семейная пасека с наблюдением за ульями и сбором сезонного мёда."),
+        ("Сергей Кузнецов", "Гречишный склон", "Оренбургская область", "Участок у полей гречихи, доступен на период главного медосбора."),
+        ("Елена Павлова", "Сосновый мёд", "Пермский край", "Пасека рядом с сосновым бором и большим лугом медоносов."),
+        ("Дмитрий Фёдоров", "Речной луг", "Чувашия", "Ульи на луговом участке у реки, можно арендовать несколько семей."),
+    ]
+    with Session(db.engine) as session:
+        all_apiaries = session.exec(select(Apiary).order_by(Apiary.id)).all()
+        hives_by_apiary = {apiary.id: session.exec(select(Hive).where(Hive.apiary_id == apiary.id).order_by(Hive.number)).first() for apiary in all_apiaries}
+        apiaries = [apiary for apiary in all_apiaries if hives_by_apiary[apiary.id]]
+        if not apiaries:
+            return
+        for index, (full_name, apiary_name, region, description) in enumerate(names):
+            email = f"demo.seller{index + 1}@digital-hive.local"
+            user = session.exec(select(User).where(User.email == email)).first()
+            if not user:
+                user = User(email=email, full_name=full_name, role="user", password_hash=_password_hash("DemoHive!2026"), bio=f"Пчеловод. {description}")
+                session.add(user)
+                session.flush()
+            apiary = apiaries[index % len(apiaries)]
+            title = f"{apiary_name}: аренда ульев на сезон"
+            listing = session.exec(select(RentalListing).where(RentalListing.owner_id == user.id, RentalListing.title == title)).first()
+            if not listing:
+                hive = hives_by_apiary[apiary.id]
+                listing = RentalListing(owner_id=user.id, apiary_id=apiary.id, hive_id=hive.id,
+                    title=title, description=description, price_rub=4800 + index * 375, price_per_day=160 + index * 12,
+                    status="approved", terms="Демонстрационное объявление. Условия согласуются с владельцем.",
+                    address=f"{region}, демонстрационный участок", hives_available=2 + index % 4)
+                session.add(listing)
+                session.flush()
+                photo_urls = (DEMO_PHOTOS[index % len(DEMO_PHOTOS)], DEMO_PHOTOS[(index + 1) % len(DEMO_PHOTOS)])
+                session.add_all([RentalListingPhoto(listing_id=listing.id, url=url, caption="Фото пасеки (демо)") for url in photo_urls])
+        base_user = session.exec(select(User).where(User.email == "user@digital-hive.local")).first()
+        if base_user:
+            rental_title = "Демонстрационная аренда пасеки на сезон"
+            existing = session.exec(select(ApiaryRental).where(ApiaryRental.owner_id == base_user.id, ApiaryRental.title == rental_title)).first()
+            if not existing:
+                owned_apiary = next((apiary for apiary in apiaries if apiary.owner_id == base_user.id), apiaries[0])
+                session.add(ApiaryRental(owner_id=base_user.id, apiary_id=owned_apiary.id, title=rental_title,
+                    provider="Илья Морозов", address="Башкортостан, демонстрационный участок",
+                    start_date=date.today(), end_date=date.today() + timedelta(days=90), price_rub=28750,
+                    status="active", note="Демо-договор для показа кабинета."))
+        session.commit()
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
