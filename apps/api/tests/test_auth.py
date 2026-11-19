@@ -79,6 +79,43 @@ def test_password_login_requires_email_code(client, monkeypatch):
     assert result.status_code == 200 and result.json()["user"]["email"] == "bee@example.com"
 
 
+def test_auth_email_sender_uses_smtp_starttls(monkeypatch):
+    from email.message import EmailMessage
+    from app import rental_email
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout):
+            assert (host, port, timeout) == ("smtp.gmail.com", 587, 10)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def starttls(self):
+            self.secure = True
+
+        def login(self, username, password):
+            assert self.secure
+            assert (username, password) == ("sender@gmail.com", "app-password")
+
+        def send_message(self, message):
+            assert isinstance(message, EmailMessage)
+            assert message["From"] == "sender@gmail.com"
+            assert message["To"] == "recipient@example.com"
+            assert "654321" in message.get_content()
+
+    monkeypatch.setenv("SMTP_HOST", "smtp.gmail.com")
+    monkeypatch.setenv("SMTP_PORT", "587")
+    monkeypatch.setenv("SMTP_SENDER", "sender@gmail.com")
+    monkeypatch.setenv("SMTP_USER", "sender@gmail.com")
+    monkeypatch.setenv("SMTP_PASSWORD", "app-password")
+    monkeypatch.setattr("app.rental_email.smtplib.SMTP", FakeSMTP)
+
+    rental_email.send_verification_code("recipient@example.com", "654321")
+
+
 def test_legacy_account_can_set_password_after_email_verification(client, monkeypatch):
     client.headers.pop("Authorization", None)
     sent = []
