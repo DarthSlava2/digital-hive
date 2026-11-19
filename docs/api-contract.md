@@ -78,8 +78,12 @@ Email заказов и коды доступа хранятся отдельн�
 
 | Метод | Маршрут | Контракт |
 |---|---|---|
-| POST | `/api/auth/request-code` | тело `{"email":"..."}`; нормализует email, отправляет одноразовый 6-значный код (10 минут), хранит только хеш, ограничивает повторный запрос 60 секундами; доверенное устройство с прежним IP получает сессию без OTP |
-| POST | `/api/auth/verify-code` | тело `{"email":"...","code":"000000","full_name":"..."}` (`full_name` необязателен для нового пользователя), опциональный `X-Device-ID`; пользователь создаётся только после успешной проверки одноразового кода (до 5 попыток); возвращает bearer `access_token` и пользователя и выставляет HttpOnly cookies `dh_session`, `dh_device_token` |
+| POST | `/api/auth/register` | тело `{"first_name":"...","last_name":"...","email":"...","birth_date":"YYYY-MM-DD","password":"...","privacy_accepted":true}`; проверяет email, возраст от 16 лет, политику и сложность пароля; хранит возраст и scrypt-хеш пароля, дату рождения не сохраняет; отправляет OTP по SMTP |
+| POST | `/api/auth/register/verify` | тело `{"email":"...","code":"000000"}`; после успешного OTP создаёт пользователя и сразу возвращает bearer token и HttpOnly cookies |
+| POST | `/api/auth/login` | тело `{"email":"...","password":"..."}`; проверяет пароль и отправляет одноразовый код по SMTP даже для доверенного устройства; доверенная сессия не обходится |
+| POST | `/api/auth/login/verify` | тело `{"email":"...","code":"000000"}`; проверяет OTP, выдаёт сессию и HttpOnly cookies |
+| POST | `/api/auth/request-code` | прежний парольный вход только по коду отключён, возвращает `410`; используйте `/api/auth/login` |
+| POST | `/api/auth/verify-code` | прежняя проверка кода без пароля отключена, возвращает `410`; используйте `/api/auth/login/verify` или `/api/auth/register/verify` |
 | GET | `/api/users/me` | текущий пользователь, требует сессию в cookie или bearer-токен; заблокированный аккаунт получает 403; device cookie без сессии восстанавливает сессию и возвращает новый `access_token` |
 | GET | `/api/users/{id}` | публичная часть профиля: `id`, `full_name`, `bio`, `avatar_url`, `role`, `created_at`; 404 для неизвестного пользователя |
 | PATCH | `/api/users/me` | авторизованное обновление `full_name`/`name`, `phone`, `bio`, `telegram`, `avatar_url` |

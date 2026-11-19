@@ -1,7 +1,7 @@
 from contextlib import asynccontextmanager
 import asyncio
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
 import re
 import smtplib
@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Literal, Optional
 from uuid import uuid4
 import secrets
+import hashlib
 
 
 from fastapi import Cookie, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
@@ -120,7 +121,10 @@ def current_user(
         and request.client.host in {"127.0.0.1", "::1", "testclient"}
         and not request.headers.get("x-forwarded-for")
     )
-    if local_demo_mode:
+    explicit_token = x_session_token or dh_session
+    if authorization and authorization.lower().startswith("bearer "):
+        explicit_token = authorization[7:].strip()
+    if local_demo_mode and not explicit_token and not x_device_token and not request.cookies.get("dh_device_token"):
         user = s.exec(select(User).where(User.email == "user@digital-hive.local")).first()
         if not user:
             user = User(email="user@digital-hive.local", full_name="Демо-пользователь")
@@ -130,9 +134,7 @@ def current_user(
         if user.is_blocked:
             raise HTTPException(403, user.block_reason or "account is blocked")
         return user
-    token = x_session_token or dh_session
-    if authorization and authorization.lower().startswith("bearer "):
-        token = authorization[7:].strip()
+    token = explicit_token
     if not token:
         device_token = x_device_token or request.cookies.get("dh_device_token")
         device = s.exec(select(TrustedDevice).where(TrustedDevice.device_token_hash == digest(device_token))).first() if device_token else None
@@ -206,6 +208,25 @@ class AuthOtpVerify(AuthOtpRequest):
     full_name: str | None = Field(default=None, max_length=120)
 
 
+class PasswordLogin(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=8, max_length=128)
+
+
+class RegistrationRequest(BaseModel):
+    first_name: str = Field(min_length=1, max_length=60)
+    last_name: str = Field(min_length=1, max_length=60)
+    email: str = Field(min_length=3, max_length=254)
+    birth_date: date
+    password: str = Field(min_length=8, max_length=128)
+    privacy_accepted: bool
+
+
+class RegistrationVerify(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    code: str = Field(pattern=r"^\d{6}$")
+
+
 class ModeratorLogin(BaseModel):
     username: str = Field(min_length=1, max_length=80)
     password: str = Field(min_length=1, max_length=128)
@@ -235,6 +256,87 @@ class ProfilePatch(BaseModel):
 
 def _utc(dt: datetime) -> datetime:
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+def _password_hash(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    derived = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=16384, r=8, p=1)
+    return f"scrypt${salt.hex()}${derived.hex()}"
+
+
+def _password_matches(password: str, encoded: str | None) -> bool:
+    if not encoded or not encoded.startswith("scrypt$"):
+        return False
+    try:
+        _, salt_hex, digest_hex = encoded.split("$", 2)
+        derived = hashlib.scrypt(password.encode("utf-8"), salt=bytes.fromhex(salt_hex), n=16384, r=8, p=1)
+        return secrets.compare_digest(derived.hex(), digest_hex)
+    except (ValueError, TypeError):
+        return False
+
+
+def _password_is_too_simple(password: str) -> bool:
+    lowered = password.casefold()
+    compact = re.sub(r"[^a-zа-я0-9]", "", lowered)
+    if (len(set(password)) < 5 or password.isdigit() or password.isalpha()
+            or not re.search(r"[A-ZА-Я]", password)
+            or not re.search(r"[a-zа-я]", password)
+            or not re.search(r"\d", password)
+            or not re.search(r"[^A-Za-zА-Яа-я0-9]", password)):
+        return True
+    if any(pattern in compact for pattern in ("password", "qwerty", "letmein", "welcome", "iloveyou", "admin")):
+        return True
+    if lowered in {"password", "qwerty123", "qwerty1234", "12345678", "11111111", "87654321"}:
+        return True
+    return any(password[i:i + 4].isdigit() and len(set(password[i:i + 4])) == 1 for i in range(len(password) - 3))
+
+
+def _send_auth_code(email: str, purpose: str, s: Session, **registration: object) -> str:
+    now = datetime.now(timezone.utc)
+    previous = s.exec(select(AuthOtpCode).where(AuthOtpCode.email == email, AuthOtpCode.used == False, AuthOtpCode.purpose == purpose).order_by(AuthOtpCode.id.desc())).first()  # noqa: E712
+    if previous and (now - _utc(previous.created_at)).total_seconds() < 60:
+        raise HTTPException(429, "please wait before requesting another code")
+    code = new_code()
+    s.add(AuthOtpCode(email=email, code_hash=digest(code), expires_at=now + timedelta(minutes=10), purpose=purpose,
+                      registration_full_name=registration.get("full_name"), registration_age=registration.get("age"),
+                      registration_password_hash=registration.get("password_hash"),
+                      registration_privacy_accepted_at=registration.get("privacy_accepted_at")))
+    s.commit()
+    try:
+        send_verification_code(email, code)
+    except RentalEmailConfigurationError:
+        record = s.exec(select(AuthOtpCode).where(AuthOtpCode.email == email, AuthOtpCode.used == False, AuthOtpCode.purpose == purpose).order_by(AuthOtpCode.id.desc())).first()  # noqa: E712
+        if record:
+            record.used = True
+            s.add(record)
+            s.commit()
+        raise HTTPException(503, "email delivery is unavailable")
+    except (OSError, smtplib.SMTPException) as exc:
+        record = s.exec(select(AuthOtpCode).where(AuthOtpCode.email == email, AuthOtpCode.used == False, AuthOtpCode.purpose == purpose).order_by(AuthOtpCode.id.desc())).first()  # noqa: E712
+        if record:
+            record.used = True
+            s.add(record)
+            s.commit()
+        raise HTTPException(502, "verification email could not be sent") from exc
+    return code
+
+
+def _age_from_birth_date(birth_date: date, today: date | None = None) -> int:
+    current = today or date.today()
+    age = current.year - birth_date.year - ((current.month, current.day) < (birth_date.month, birth_date.day))
+    return age
+
+
+def _issue_session(user: User, request: Request, response: Response, s: Session) -> dict:
+    token = new_token()
+    device_token = secrets.token_urlsafe(32)
+    device = TrustedDevice(user_id=user.id, device_id="", device_token_hash=digest(device_token),
+                           session_token_hash=digest(token), ip_address=_client_ip(request),
+                           user_agent=request.headers.get("user-agent", "")[:500])
+    s.add(device)
+    s.commit()
+    _set_auth_cookies(response, token, device_token)
+    return {"access_token": token, "device_token": device_token, "token_type": "bearer", "user": _user_payload(user)}
 
 
 class RentalListingCreate(BaseModel):
@@ -419,47 +521,90 @@ _mercury_documents: dict[str, dict] = {}
 def request_auth_otp(data: AuthOtpRequest, request: Request, s: Session = SessionDep):
     email = _normalize_email(data.email)
     user = s.exec(select(User).where(User.email == email)).first()
-    is_new = user is None
-    if user and user.is_blocked:
+    if not user:
+        raise HTTPException(410, "register an account or use email and password to sign in")
+    if user.is_blocked:
         raise HTTPException(403, user.block_reason or "account is blocked")
-    device_token = request.cookies.get("dh_device_token") or request.headers.get("x-device-token")
-    if user and device_token:
-        device = s.exec(select(TrustedDevice).where(TrustedDevice.user_id == user.id, TrustedDevice.device_token_hash == digest(device_token))).first()
-        if device and device.ip_address == _client_ip(request):
-            session_token = new_token()
-            device.session_token_hash = digest(session_token)
-            device.last_seen_at = datetime.now(timezone.utc)
-            s.add(device)
-            s.commit()
-            result = JSONResponse(jsonable_encoder({"requires_code": False, "access_token": session_token, "user": _user_payload(user)}))
-            _set_auth_cookies(result, session_token)
-            result.set_cookie("dh_device_token", device_token, httponly=True, samesite="lax", secure=os.getenv("ENVIRONMENT") == "production", max_age=60 * 60 * 24 * 365)
-            return result
+    raise HTTPException(410, "use email and password sign in")
+
+
+@app.post("/api/auth/login")
+def password_login(data: PasswordLogin, request: Request, s: Session = SessionDep):
+    email = _normalize_email(data.email)
+    user = s.exec(select(User).where(User.email == email)).first()
+    if not user or user.is_blocked or not _password_matches(data.password, user.password_hash):
+        raise HTTPException(401, "invalid email or password")
+    _send_auth_code(email, "login", s)
+    return JSONResponse({"requires_code": True}, status_code=202)
+
+
+@app.post("/api/auth/register", status_code=202)
+def register_account(data: RegistrationRequest, s: Session = SessionDep):
+    email = _normalize_email(data.email)
+    if data.privacy_accepted is not True:
+        raise HTTPException(422, "privacy policy must be accepted")
+    age = _age_from_birth_date(data.birth_date)
+    if age < 16:
+        raise HTTPException(422, "registration is available from age 16")
+    if _password_is_too_simple(data.password):
+        raise HTTPException(422, "password is too simple")
+    if s.exec(select(User).where(User.email == email)).first():
+        raise HTTPException(409, "an account with this email already exists")
+    full_name = f"{data.first_name.strip()} {data.last_name.strip()}".strip()
+    if not full_name or len(full_name) < 3:
+        raise HTTPException(422, "enter first and last name")
+    _send_auth_code(email, "registration", s, full_name=full_name, age=age, password_hash=_password_hash(data.password),
+                    privacy_accepted_at=datetime.now(timezone.utc))
+    return JSONResponse({"requires_code": True, "email": email}, status_code=202)
+
+
+@app.post("/api/auth/register/verify")
+def verify_registration(data: RegistrationVerify, request: Request, response: Response, s: Session = SessionDep):
+    email = _normalize_email(data.email)
     now = datetime.now(timezone.utc)
-    previous = s.exec(select(AuthOtpCode).where(AuthOtpCode.email == email, AuthOtpCode.used == False).order_by(AuthOtpCode.id.desc())).first()  # noqa: E712
-    if previous and (now - _utc(previous.created_at)).total_seconds() < 60:
-        raise HTTPException(429, "please wait before requesting another code")
-    code = new_code()
-    s.add(AuthOtpCode(email=email, code_hash=digest(code), expires_at=now + timedelta(minutes=10)))
+    otp = s.exec(select(AuthOtpCode).where(AuthOtpCode.email == email, AuthOtpCode.purpose == "registration", AuthOtpCode.used == False).order_by(AuthOtpCode.id.desc())).first()  # noqa: E712
+    if not otp or _utc(otp.expires_at) <= now or otp.attempts >= 5:
+        raise HTTPException(400, "invalid or expired verification code")
+    if not matches(data.code, otp.code_hash):
+        otp.attempts += 1
+        s.add(otp)
+        s.commit()
+        raise HTTPException(400, "invalid or expired verification code")
+    if s.exec(select(User).where(User.email == email)).first():
+        otp.used = True
+        s.add(otp)
+        s.commit()
+        raise HTTPException(409, "an account with this email already exists")
+    user = User(email=email, full_name=otp.registration_full_name or email.split("@", 1)[0], age=otp.registration_age,
+                password_hash=otp.registration_password_hash,
+                privacy_accepted_at=otp.registration_privacy_accepted_at)
+    otp.used = True
+    s.add(user)
+    s.add(otp)
     s.commit()
-    try:
-        send_verification_code(email, code)
-    except RentalEmailConfigurationError:
-        record = s.exec(select(AuthOtpCode).where(AuthOtpCode.email == email, AuthOtpCode.used == False).order_by(AuthOtpCode.id.desc())).first()
-        if record:
-            record.used = True
-            s.add(record)
-            s.commit()
-        raise HTTPException(503, "email delivery is unavailable")
-    except (OSError, smtplib.SMTPException) as exc:
-        record = s.exec(select(AuthOtpCode).where(AuthOtpCode.email == email, AuthOtpCode.used == False).order_by(AuthOtpCode.id.desc())).first()
-        if record:
-            record.used = True
-            s.add(record)
-            s.commit()
-        raise HTTPException(502, "verification email could not be sent") from exc
-    response = JSONResponse({"requires_code": True, "is_new_user": is_new, **({"dev_code": code} if os.getenv("ENVIRONMENT") != "production" else {})}, status_code=202)
-    return response
+    s.refresh(user)
+    return _issue_session(user, request, response, s)
+
+
+@app.post("/api/auth/login/verify")
+def verify_login(data: RegistrationVerify, request: Request, response: Response, s: Session = SessionDep):
+    email = _normalize_email(data.email)
+    now = datetime.now(timezone.utc)
+    otp = s.exec(select(AuthOtpCode).where(AuthOtpCode.email == email, AuthOtpCode.purpose == "login", AuthOtpCode.used == False).order_by(AuthOtpCode.id.desc())).first()  # noqa: E712
+    if not otp or _utc(otp.expires_at) <= now or otp.attempts >= 5:
+        raise HTTPException(400, "invalid or expired verification code")
+    if not matches(data.code, otp.code_hash):
+        otp.attempts += 1
+        s.add(otp)
+        s.commit()
+        raise HTTPException(400, "invalid or expired verification code")
+    user = s.exec(select(User).where(User.email == email)).first()
+    if not user or user.is_blocked:
+        raise HTTPException(403, "account is unavailable")
+    otp.used = True
+    s.add(otp)
+    s.commit()
+    return _issue_session(user, request, response, s)
 
 
 @app.post("/api/auth/moderator")
@@ -505,39 +650,7 @@ def moderator_login(data: ModeratorLogin, request: Request, response: Response, 
 @app.post("/api/auth/verify-code")
 @app.post("/api/auth/otp/verify", include_in_schema=False)
 def verify_auth_otp(data: AuthOtpVerify, request: Request, response: Response, x_device_token: str | None = Header(None), x_device_id: str | None = Header(None), s: Session = SessionDep):
-    email = _normalize_email(data.email)
-    now = datetime.now(timezone.utc)
-    code = s.exec(select(AuthOtpCode).where(AuthOtpCode.email == email, AuthOtpCode.used == False).order_by(AuthOtpCode.id.desc())).first()  # noqa: E712
-    if not code or _utc(code.expires_at) <= now or code.attempts >= 5:
-        raise HTTPException(400, "invalid or expired verification code")
-    if not matches(data.code, code.code_hash):
-        code.attempts += 1
-        s.add(code)
-        s.commit()
-        raise HTTPException(400, "invalid or expired verification code")
-    user = s.exec(select(User).where(User.email == email)).first()
-    if user and user.is_blocked:
-        code.used = True
-        s.add(code)
-        s.commit()
-        raise HTTPException(403, "account is blocked")
-    code.used = True
-    if user is None:
-        name = (data.full_name or email.split("@", 1)[0]).strip()
-        user = User(email=email, full_name=name or email.split("@", 1)[0])
-        s.add(user)
-        s.commit()
-        s.refresh(user)
-    token = new_token()
-    device_token = secrets.token_urlsafe(32)
-    device_id = (x_device_id or x_device_token or "").strip()[:128]
-    device = TrustedDevice(user_id=user.id, device_id=device_id, device_token_hash=digest(device_token),
-                           session_token_hash=digest(token), ip_address=_client_ip(request), user_agent=request.headers.get("user-agent", "")[:500])
-    s.add(code)
-    s.add(device)
-    s.commit()
-    _set_auth_cookies(response, token, device_token)
-    return {"access_token": token, "device_token": device_token, "token_type": "bearer", "user": _user_payload(user)}
+    raise HTTPException(410, "use email and password sign in")
 
 
 @app.get("/api/auth/me")

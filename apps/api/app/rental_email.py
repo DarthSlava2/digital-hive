@@ -25,10 +25,10 @@ def send_verification_code(address: str, code: str) -> None:
         raise RentalEmailConfigurationError("invalid SMTP_PORT") from exc
 
     message = EmailMessage()
-    message["Subject"] = "Rental order email verification"
+    message["Subject"] = "Цифровой улей: код подтверждения"
     message["From"] = sender
     message["To"] = address
-    message.set_content(f"Your one-time verification code is: {code}\nIt expires in 10 minutes.")
+    message.set_content(f"Код подтверждения: {code}\n\nОн действует 10 минут. Если вы не запрашивали этот код, просто проигнорируйте письмо.")
     username = os.getenv("SMTP_USER", "").strip()
     password = os.getenv("SMTP_PASSWORD", "")
     with smtplib.SMTP(host, port, timeout=10) as smtp:

@@ -8,42 +8,26 @@ engine = create_engine(DB_URL, connect_args={"check_same_thread": False} if DB_U
 
 
 def init_db() -> None:
-    from . import models  # noqa: F401  регистрирует таблицы
+    from . import models  # noqa: F401
 
     SQLModel.metadata.create_all(engine)
-    with Session(engine) as session:
-        for email, name, role in (
-            ("user@digital-hive.local", "Пользователь", "user"),
-            ("admin@digital-hive.local", "Администратор", "admin"),
-        ):
-            if not session.exec(select(models.User).where(models.User.email == email)).first():
-                session.add(models.User(email=email, full_name=name, role=role))
-        session.commit()
     if engine.dialect.name == "sqlite":
         with engine.begin() as connection:
-            columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info('hive')")}
-            additions = {
-                "frame_count": "INTEGER NOT NULL DEFAULT 10",
-                "colony_strength": "FLOAT NOT NULL DEFAULT 7",
-                "brood_frames": "INTEGER NOT NULL DEFAULT 5",
-                "inspection_tags": "JSON NOT NULL DEFAULT '[]'",
-                "queen_year": "INTEGER",
-                "queen_mark": "VARCHAR",
-                "queen_breed": "VARCHAR",
-            }
-            for name, declaration in additions.items():
-                if name not in columns:
+            hive_columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info('hive')")}
+            for name, declaration in {
+                "frame_count": "INTEGER NOT NULL DEFAULT 10", "colony_strength": "FLOAT NOT NULL DEFAULT 7",
+                "brood_frames": "INTEGER NOT NULL DEFAULT 5", "inspection_tags": "JSON NOT NULL DEFAULT '[]'",
+                "queen_year": "INTEGER", "queen_mark": "VARCHAR", "queen_breed": "VARCHAR",
+            }.items():
+                if hive_columns and name not in hive_columns:
                     connection.exec_driver_sql(f'ALTER TABLE "hive" ADD COLUMN "{name}" {declaration}')
+
             apiary_columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info('apiary')")}
-            apiary_additions = {
-                "owner_id": 'INTEGER REFERENCES "user" (id)',
-                "address": "VARCHAR",
-                "description": "VARCHAR",
-                "honey_plants": "JSON NOT NULL DEFAULT '[]'",
-                "contacts": "JSON NOT NULL DEFAULT '{}'",
+            for name, declaration in {
+                "owner_id": 'INTEGER REFERENCES "user" (id)', "address": "VARCHAR", "description": "VARCHAR",
+                "honey_plants": "JSON NOT NULL DEFAULT '[]'", "contacts": "JSON NOT NULL DEFAULT '{}'",
                 "created_at": "DATETIME",
-            }
-            for name, declaration in apiary_additions.items():
+            }.items():
                 if apiary_columns and name not in apiary_columns:
                     connection.exec_driver_sql(f'ALTER TABLE "apiary" ADD COLUMN "{name}" {declaration}')
             if apiary_columns and "created_at" not in apiary_columns:
@@ -54,20 +38,48 @@ def init_db() -> None:
                     '(SELECT id FROM "user" WHERE email = \'user@digital-hive.local\') '
                     'WHERE "owner_id" IS NULL'
                 )
+
+            user_columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info('user')")}
+            for name, declaration in {
+                "bio": "VARCHAR", "phone": "VARCHAR", "telegram": "VARCHAR", "avatar_url": "VARCHAR",
+                "role": "VARCHAR NOT NULL DEFAULT 'user'", "is_blocked": "BOOLEAN NOT NULL DEFAULT 0",
+                "block_reason": "VARCHAR", "created_at": "DATETIME", "age": "INTEGER",
+                "password_hash": "VARCHAR", "privacy_accepted_at": "DATETIME",
+            }.items():
+                if user_columns and name not in user_columns:
+                    connection.exec_driver_sql(f'ALTER TABLE "user" ADD COLUMN "{name}" {declaration}')
+
+            otp_columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info('authotpcode')")}
+            for name, declaration in {
+                "purpose": "VARCHAR NOT NULL DEFAULT 'legacy'", "registration_full_name": "VARCHAR",
+                "registration_age": "INTEGER", "registration_password_hash": "VARCHAR",
+                "registration_privacy_accepted_at": "DATETIME",
+            }.items():
+                if otp_columns and name not in otp_columns:
+                    connection.exec_driver_sql(f'ALTER TABLE "authotpcode" ADD COLUMN "{name}" {declaration}')
+
             listing_columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info('rentallisting')")}
             if listing_columns and "owner_id" not in listing_columns:
                 connection.exec_driver_sql('ALTER TABLE "rentallisting" ADD COLUMN "owner_id" INTEGER REFERENCES "user" (id)')
-            listing_additions = {
+            for name, declaration in {
                 "terms": "VARCHAR", "address": "VARCHAR", "price_info": "VARCHAR", "price_per_day": "FLOAT",
                 "hives_available": "INTEGER NOT NULL DEFAULT 1", "moderation_comment": "VARCHAR",
                 "rating_avg": "FLOAT NOT NULL DEFAULT 0", "reviews_count": "INTEGER NOT NULL DEFAULT 0",
                 "created_at": "DATETIME",
-            }
-            for name, declaration in listing_additions.items():
+            }.items():
                 if listing_columns and name not in listing_columns:
                     connection.exec_driver_sql(f'ALTER TABLE "rentallisting" ADD COLUMN "{name}" {declaration}')
             if listing_columns and "created_at" not in listing_columns:
                 connection.exec_driver_sql('UPDATE "rentallisting" SET "created_at" = CURRENT_TIMESTAMP WHERE "created_at" IS NULL')
+
+    with Session(engine) as session:
+        for email, name, role in (
+            ("user@digital-hive.local", "Пользователь", "user"),
+            ("admin@digital-hive.local", "Администратор", "admin"),
+        ):
+            if not session.exec(select(models.User).where(models.User.email == email)).first():
+                session.add(models.User(email=email, full_name=name, role=role))
+        session.commit()
 
 
 def get_session():

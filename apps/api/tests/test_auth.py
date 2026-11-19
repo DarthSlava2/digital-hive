@@ -9,54 +9,109 @@ def test_otp_login_profile_logout(client, monkeypatch):
     sent = []
     monkeypatch.setattr("app.main.send_verification_code", lambda email, code: sent.append((email, code)))
     requested = client.post("/api/auth/otp/request", json={"email": "  New@Example.com "})
-    assert requested.status_code == 202
-    assert sent
-    assert sent[0][0] == "new@example.com"
+    assert requested.status_code == 410
+    verified = client.post("/api/auth/otp/verify", json={"email": "new@example.com", "code": "123456", "full_name": "New User"})
+    assert verified.status_code == 410
+    assert not sent
     with Session(db.engine) as session:
         assert session.exec(select(User).where(User.email == "new@example.com")).first() is None
-        otp = session.exec(select(AuthOtpCode)).first()
-        assert otp.code_hash != sent[0][1]
-    response = client.post("/api/auth/otp/verify", headers={"X-Device-ID": "browser-a"}, json={"email": "new@example.com", "code": sent[0][1], "full_name": "New User"})
-    assert response.status_code == 200
-    assert response.cookies.get("dh_session") and response.cookies.get("dh_device_token")
-    token = response.json()["access_token"]
-    headers = {"Authorization": f"Bearer {token}"}
-    assert client.get("/api/auth/me", headers=headers).json()["email"] == "new@example.com"
-    assert client.patch("/api/auth/profile", headers=headers, json={"name": "Bee Keeper", "phone": "+1"}).json()["full_name"] == "Bee Keeper"
-    with Session(db.engine) as session:
-        device = session.exec(select(TrustedDevice).where(TrustedDevice.user_id == response.json()["user"]["id"])).first()
-        from app.rental_email import digest
-        assert device.device_token_hash == digest(response.json()["device_token"])
-        assert device.session_token_hash == digest(token) and device.device_id == "browser-a"
-    assert client.post("/api/auth/logout", headers=headers).status_code == 200
-    assert client.get("/api/auth/me", headers=headers).status_code == 401
-    with Session(db.engine) as session:
-        device = session.exec(select(TrustedDevice).where(TrustedDevice.user_id == response.json()["user"]["id"])).first()
-        assert device.session_token_hash == "" and device.device_token_hash == digest(response.json()["device_token"])
-    client.cookies.set("dh_device_token", response.json()["device_token"])
-    reauth = client.post("/api/auth/request-code", json={"email": "new@example.com"})
-    assert reauth.status_code == 200 and reauth.json()["requires_code"] is False
-    assert reauth.cookies.get("dh_session")
-    assert client.get("/api/users/me").json()["email"] == "new@example.com"
 
 
 def test_otp_limits_and_blocked_user(client, monkeypatch):
     client.headers.pop("Authorization", None)
     sent = []
     monkeypatch.setattr("app.main.send_verification_code", lambda email, code: sent.append(code))
-    requested = client.post("/api/auth/otp/request", json={"email": "blocked@example.com"})
+    assert client.post("/api/auth/otp/request", json={"email": "blocked@example.com"}).status_code == 410
+    assert client.post("/api/auth/otp/request", json={"email": "blocked@example.com"}).status_code == 410
+    assert not sent
+
+
+def test_registration_verifies_email_and_stores_age_not_birth_date(client, monkeypatch):
+    client.headers.pop("Authorization", None)
+    sent = []
+    monkeypatch.setattr("app.main.send_verification_code", lambda email, code: sent.append((email, code)))
+    payload = {"first_name": "Анна", "last_name": "Пчёлкина", "email": "  Anna@Example.com ",
+               "birth_date": "2000-01-01", "password": "HiveStrong!2026", "privacy_accepted": True}
+    requested = client.post("/api/auth/register", json=payload)
     assert requested.status_code == 202
-    assert client.post("/api/auth/otp/request", json={"email": "blocked@example.com"}).status_code == 429
+    assert "dev_code" not in requested.json()
+    assert sent[0][0] == "anna@example.com"
     with Session(db.engine) as session:
-        user = User(email="blocked@example.com", full_name="Blocked")
-        session.add(user)
-        session.commit()
+        assert session.exec(select(User).where(User.email == "anna@example.com")).first() is None
+        otp = session.exec(select(AuthOtpCode).where(AuthOtpCode.purpose == "registration")).first()
+        assert otp.registration_age >= 16
+        assert otp.registration_password_hash.startswith("scrypt$")
+        assert otp.code_hash != sent[0][1]
+    verified = client.post("/api/auth/register/verify", json={"email": "anna@example.com", "code": sent[0][1]})
+    assert verified.status_code == 200
+    assert verified.cookies.get("dh_session") and verified.cookies.get("dh_device_token")
+    assert verified.json()["user"]["full_name"] == "Анна Пчёлкина"
     with Session(db.engine) as session:
-        user = session.exec(select(User).where(User.email == "blocked@example.com")).first()
-        user.is_blocked = True
-        session.add(user)
-        session.commit()
-    assert client.post("/api/auth/otp/verify", json={"email": "blocked@example.com", "code": sent[0]}).status_code == 403
+        created = session.exec(select(User).where(User.email == "anna@example.com")).first()
+        assert created.age >= 16 and created.password_hash.startswith("scrypt$")
+        assert not hasattr(created, "birth_date")
+
+
+def test_registration_rejects_weak_password_underage_and_unaccepted_policy(client, monkeypatch):
+    monkeypatch.setattr("app.main.send_verification_code", lambda *_: None)
+    base = {"first_name": "Иван", "last_name": "Пчелов", "email": "ivan@example.com", "birth_date": "2000-01-01",
+            "password": "HiveStrong!2026", "privacy_accepted": True}
+    assert client.post("/api/auth/register", json=base | {"password": "password"}).status_code == 422
+    assert client.post("/api/auth/register", json=base | {"birth_date": "2015-01-01"}).status_code == 422
+    assert client.post("/api/auth/register", json=base | {"privacy_accepted": False}).status_code == 422
+    assert client.post("/api/auth/register", json=base | {"email": "not-an-email"}).status_code == 422
+
+
+def test_password_login_requires_email_code(client, monkeypatch):
+    client.headers.pop("Authorization", None)
+    sent = []
+    monkeypatch.setattr("app.main.send_verification_code", lambda email, code: sent.append((email, code)))
+    requested = client.post("/api/auth/register", json={"first_name": "Bee", "last_name": "Keeper", "email": "bee@example.com",
+                              "birth_date": "1990-05-10", "password": "HiveStrong!2026", "privacy_accepted": True})
+    assert requested.status_code == 202
+    client.post("/api/auth/register/verify", json={"email": "bee@example.com", "code": sent.pop()[1]})
+    sent.clear()
+    response = client.post("/api/auth/login", json={"email": "BEE@example.com", "password": "HiveStrong!2026"})
+    assert response.status_code == 202 and "dev_code" not in response.json()
+    assert sent[0][0] == "bee@example.com"
+    assert client.post("/api/auth/login", json={"email": "bee@example.com", "password": "badpassword"}).status_code == 401
+    result = client.post("/api/auth/login/verify", json={"email": "bee@example.com", "code": sent[0][1]})
+    assert result.status_code == 200 and result.json()["user"]["email"] == "bee@example.com"
+
+
+def test_password_login_code_is_mandatory_even_on_trusted_device(client, monkeypatch):
+    client.headers.pop("Authorization", None)
+    sent = []
+    monkeypatch.setattr("app.main.send_verification_code", lambda email, code: sent.append(code))
+    registered = client.post("/api/auth/register", json={"first_name": "Mina", "last_name": "Bee", "email": "mina@example.com",
+                                "birth_date": "1990-05-10", "password": "HiveStrong!2026", "privacy_accepted": True})
+    assert registered.status_code == 202
+    client.post("/api/auth/register/verify", json={"email": "mina@example.com", "code": sent.pop()})
+    client.cookies.set("dh_device_token", "a-trusted-device-token")
+    request = client.post("/api/auth/login", json={"email": "mina@example.com", "password": "HiveStrong!2026"})
+    assert request.status_code == 202
+    assert len(sent) == 1
+
+
+def test_sqlite_init_migrates_existing_auth_tables(tmp_path, monkeypatch):
+    from sqlalchemy import create_engine
+    from app import db as database
+
+    legacy_path = tmp_path / "legacy.sqlite"
+    legacy = create_engine(f"sqlite:///{legacy_path}")
+    with legacy.begin() as connection:
+        connection.exec_driver_sql('CREATE TABLE "user" (id INTEGER PRIMARY KEY, email VARCHAR NOT NULL, full_name VARCHAR NOT NULL, bio VARCHAR, phone VARCHAR, telegram VARCHAR, avatar_url VARCHAR, role VARCHAR NOT NULL DEFAULT \'user\', is_blocked BOOLEAN NOT NULL DEFAULT 0, block_reason VARCHAR, created_at DATETIME)')
+        connection.exec_driver_sql('CREATE TABLE "authotpcode" (id INTEGER PRIMARY KEY, email VARCHAR NOT NULL, code_hash VARCHAR NOT NULL, expires_at DATETIME NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, used BOOLEAN NOT NULL DEFAULT 0, created_at DATETIME NOT NULL)')
+    legacy.dispose()
+    original = database.engine
+    monkeypatch.setattr(database, "engine", create_engine(f"sqlite:///{legacy_path}"))
+    database.init_db()
+    with database.engine.connect() as connection:
+        user_columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info('user')")}
+        otp_columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info('authotpcode')")}
+    assert {"age", "password_hash", "privacy_accepted_at"} <= user_columns
+    assert {"purpose", "registration_age", "registration_password_hash", "registration_privacy_accepted_at"} <= otp_columns
+    monkeypatch.setattr(database, "engine", original)
 
 
 def test_rental_listing_requires_user_and_binds_owner(client, hive):

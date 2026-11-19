@@ -3,15 +3,17 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
+import { Eye, EyeOff, LockKeyhole, Mail } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
 
 function LoginForm() {
   const { request, login, user, loading } = useAuth();
   const router = useRouter();
   const params = useSearchParams();
+  const next = params.get("next") || "/profile";
   const [email, setEmail] = useState("");
-  const [code, setCode] = useState("");
-  const [requested, setRequested] = useState(false);
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [moderatorMode, setModeratorMode] = useState(false);
@@ -20,31 +22,13 @@ function LoginForm() {
 
   if (!loading && user) { router.replace("/profile"); return null; }
 
-  async function submitEmail(event: React.FormEvent<HTMLFormElement>) {
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setError("");
     try {
-      const response = await request("/api/auth/request-code", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: email.trim() }) });
-      if (!response.ok) throw new Error();
-      const result = await response.json() as { requires_code: boolean; dev_code?: string; access_token?: string; user?: Parameters<typeof login>[1] };
-      if (!result.requires_code && result.access_token) { await login(result.access_token, result.user); router.replace(params.get("next") || "/profile"); return; }
-      setCode(result.dev_code || ""); setRequested(true);
-    } catch { setError("Не удалось отправить код. Проверьте email и попробуйте снова."); }
-    finally { setBusy(false); }
-  }
-
-  async function verify(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy(true); setError("");
-    try {
-      const response = await request("/api/auth/verify-code", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: email.trim(), code }) });
-      if (!response.ok) throw new Error();
-      const result = await response.json() as { access_token?: string; token?: string; user?: Parameters<typeof login>[1] };
-      const accessToken = result.access_token || result.token;
-      if (!accessToken) throw new Error();
-      const deviceToken = (result as { device_token?: string }).device_token;
-      if (deviceToken) localStorage.setItem("digital-hive-device-token", deviceToken);
-      await login(accessToken, result.user);
-      router.replace(params.get("next") || "/profile");
-    } catch { setError("Код неверный или истёк. Запросите новый и попробуйте снова."); }
+      const response = await request("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: email.trim(), password }) });
+      if (!response.ok) { const payload = await response.json().catch(() => null) as { detail?: string } | null; throw new Error(payload?.detail || "Не удалось войти."); }
+      router.push(`/login/verify?email=${encodeURIComponent(email.trim())}&next=${encodeURIComponent(next)}`);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Не удалось войти. Проверьте данные."); }
     finally { setBusy(false); }
   }
 
@@ -52,20 +36,22 @@ function LoginForm() {
     event.preventDefault(); setBusy(true); setError("");
     try {
       const response = await request("/api/auth/moderator", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: moderatorUsername, password: moderatorPassword }) });
-      if (!response.ok) throw new Error();
+      if (!response.ok) throw new Error("Не удалось войти как модератор.");
       const result = await response.json() as { access_token: string; user: Parameters<typeof login>[1] };
-      await login(result.access_token, result.user);
-      router.replace("/admin");
-    } catch { setError("Не удалось войти. Проверьте учётные данные и убедитесь, что запущен локальный сервер."); }
+      await login(result.access_token, result.user); router.replace("/admin");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Не удалось войти как модератор."); }
     finally { setBusy(false); }
   }
 
-  return <div className="workspace auth-workspace"><header className="page-heading"><div><p className="eyebrow">ЦИФРОВОЙ УЛЕЙ</p><h1>Вход в аккаунт</h1></div></header>
+  return <div className="auth-screen"><section className="auth-card" aria-labelledby="login-title">
+    <Link href="/" className="auth-brand"><span>Ц</span><strong>Цифровой улей</strong></Link>
+    <div className="auth-heading"><p className="eyebrow">ЛИЧНЫЙ КАБИНЕТ</p><h1 id="login-title">Войти в аккаунт</h1><p>Следите за пасекой, общайтесь с владельцами и управляйте объявлениями.</p></div>
     {error && <div className="notice notice-error" role="alert">{error}</div>}
-    {moderatorMode ? <form className="auth-form" onSubmit={moderatorLogin}><label>Логин<input required autoComplete="username" value={moderatorUsername} onChange={(event) => setModeratorUsername(event.target.value)} /></label><label>Пароль<input required type="password" autoComplete="current-password" value={moderatorPassword} onChange={(event) => setModeratorPassword(event.target.value)} /></label><button className="primary-button" disabled={busy}>{busy ? "Входим…" : "Войти как модератор"}</button></form> : !requested ? <form className="auth-form" onSubmit={submitEmail}><label>Email<input required type="email" autoComplete="email" maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} /></label><button className="primary-button" disabled={busy}>{busy ? "Отправляем…" : "Получить код"}</button></form> : <form className="auth-form" onSubmit={verify}><p>Код отправлен на <strong>{email}</strong></p>{code && <p role="status">Код для локальной проверки: <strong>{code}</strong></p>}<label>Код из письма<input required inputMode="numeric" autoComplete="one-time-code" minLength={6} maxLength={6} value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))} /></label><div className="auth-actions"><button className="primary-button" disabled={busy || code.length !== 6}>{busy ? "Проверяем…" : "Войти"}</button><button className="secondary-button" type="button" onClick={() => { setRequested(false); setCode(""); }}>Изменить email</button></div></form>}
-    <button type="button" className="auth-mode-toggle" onClick={() => { setModeratorMode((value) => !value); setError(""); }}>{moderatorMode ? "Войти по email" : "Вход модератора"}</button>
-    <p className="auth-back"><Link href={params.get("next") || "/rentals"}>Вернуться назад</Link></p>
-  </div>;
+    {moderatorMode ? <form className="auth-form" onSubmit={moderatorLogin}><label>Логин<input required autoComplete="username" value={moderatorUsername} onChange={(event) => setModeratorUsername(event.target.value)} /></label><label>Пароль<input required type="password" autoComplete="current-password" value={moderatorPassword} onChange={(event) => setModeratorPassword(event.target.value)} /></label><button className="primary-button auth-submit" disabled={busy}>{busy ? "Входим…" : "Войти как модератор"}</button></form> : <form className="auth-form" onSubmit={submit}><label>Email<span className="auth-input"><Mail size={17} aria-hidden="true" /><input required type="email" autoComplete="email" maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" /></span></label><label>Пароль<span className="auth-input"><LockKeyhole size={17} aria-hidden="true" /><input required type={showPassword ? "text" : "password"} autoComplete="current-password" minLength={8} maxLength={128} value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Введите пароль" /><button type="button" className="auth-password-toggle" onClick={() => setShowPassword((value) => !value)} aria-label={showPassword ? "Скрыть пароль" : "Показать пароль"}>{showPassword ? <EyeOff size={17} /> : <Eye size={17} />}</button></span></label><button className="primary-button auth-submit" disabled={busy}>{busy ? "Проверяем…" : "Войти"}</button></form>}
+    {!moderatorMode && <p className="auth-switch">Нет аккаунта? <Link href={`/register?next=${encodeURIComponent(next)}`}>Зарегистрироваться</Link></p>}
+    <button type="button" className="auth-mode-toggle" onClick={() => { setModeratorMode((value) => !value); setError(""); }}>{moderatorMode ? "Войти как пользователь" : "Вход модератора"}</button>
+    <Link className="auth-back" href={next === "/profile" ? "/" : next}>Вернуться назад</Link>
+  </section></div>;
 }
 
-export default function LoginPage() { return <Suspense fallback={<div className="workspace">Загрузка…</div>}><LoginForm /></Suspense>; }
+export default function LoginPage() { return <Suspense fallback={<div className="auth-screen"><div className="auth-card">Загрузка…</div></div>}><LoginForm /></Suspense>; }

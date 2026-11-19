@@ -17,6 +17,9 @@ class User(SQLModel, table=True):
     phone: Optional[str] = None
     telegram: Optional[str] = None
     avatar_url: Optional[str] = None
+    age: Optional[int] = None
+    password_hash: Optional[str] = None
+    privacy_accepted_at: Optional[datetime] = None
     role: str = "user"
     is_blocked: bool = False
     block_reason: Optional[str] = None
@@ -42,6 +45,11 @@ class AuthOtpCode(SQLModel, table=True):
     expires_at: datetime
     attempts: int = 0
     used: bool = False
+    purpose: str = "legacy"
+    registration_full_name: Optional[str] = None
+    registration_age: Optional[int] = None
+    registration_password_hash: Optional[str] = None
+    registration_privacy_accepted_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=utcnow)
 
 

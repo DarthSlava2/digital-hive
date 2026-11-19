@@ -22,7 +22,7 @@ export function AuthProvider({ children }: Readonly<{ children: React.ReactNode 
 
   const request = useCallback((path: string, init: RequestInit = {}) => {
     const headers = new Headers(init.headers);
-    if (LOCAL_DEMO) headers.set("X-Demo-Seed", "true");
+    if (LOCAL_DEMO && path !== "/api/users/me" && path !== "/api/auth/me") headers.set("X-Demo-Seed", "true");
     const device = deviceId(); if (device) headers.set("X-Device-Token", device);
     if (token) headers.set("Authorization", `Bearer ${token}`);
     return fetch(`${API}${path}`, { ...init, headers, credentials: "include", cache: "no-store" });
@@ -32,7 +32,6 @@ export function AuthProvider({ children }: Readonly<{ children: React.ReactNode 
     const stored = localStorage.getItem(TOKEN_KEY);
     if (stored) setToken(stored);
     const headers = new Headers(); const device = deviceId(); if (device) headers.set("X-Device-Token", device);
-    if (LOCAL_DEMO) headers.set("X-Demo-Seed", "true");
     if (stored) headers.set("Authorization", `Bearer ${stored}`);
     const response = await fetch(`${API}/api/users/me`, { headers, credentials: "include", cache: "no-store" });
     if (response.ok) { const profile = await response.json() as UserProfile & { access_token?: string }; if (profile.access_token) { localStorage.setItem(TOKEN_KEY, profile.access_token); setToken(profile.access_token); } setUser({ ...profile, name: profile.full_name || profile.name }); }

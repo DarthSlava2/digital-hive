@@ -146,7 +146,7 @@ export function Sidebar() {
           {user?.role === "admin" && <Link className={`nav-link${pathname === "/admin" || pathname.startsWith("/admin/") ? " nav-link-active" : ""}`} href="/admin" aria-current={pathname === "/admin" ? "page" : undefined} title="Админ-панель"><span className="nav-icon" aria-hidden="true">⚙</span><span>Админ-панель</span>{adminCount > 0 && <span className="unread-count">{adminCount}</span>}</Link>}
         </nav>
         <Link className="new-entry-button" href="/journal"><span aria-hidden="true">+</span> Новая запись</Link>
-        <Link className="account-link account-link-avatar" href={user ? "/profile" : "/login"} aria-label={loading ? "Загрузка аккаунта" : user ? `Профиль ${user.name || "пользователя"}` : "Войти"} title={user ? user.name || "Профиль" : "Войти"}>{user?.avatar_url ? <img src={avatarUrl(user.avatar_url)} alt="" /> : <span className="account-avatar">{loading ? "…" : user ? (user.name || user.email).slice(0, 1).toLocaleUpperCase("ru-RU") : "↗"}</span>}</Link>
+        {user ? <Link className="account-link account-link-avatar" href="/profile" aria-label={`Профиль ${user.name || "пользователя"}`} title={user.name || "Профиль"}>{user.avatar_url ? <img src={avatarUrl(user.avatar_url)} alt="" /> : <span className="account-avatar">{(user.name || user.email).slice(0, 1).toLocaleUpperCase("ru-RU")}</span>}</Link> : <Link className="sidebar-login-button" href="/login">Войти</Link>}
         <div className="sidebar-footer"><span className="footer-dot" /><span>Платформа готова</span></div>
       </aside>
       <header className="service-header" aria-label="Сервисы">
