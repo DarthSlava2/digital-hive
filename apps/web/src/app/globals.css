@@ -680,6 +680,7 @@ button:disabled { cursor: wait; opacity: .65; }
 .auth-input { display:flex; min-height:44px; align-items:center; gap:9px; border:1px solid #dfe4df; border-radius:5px; padding:0 12px; color:#758078; }
 .auth-input:focus-within { border-color:#e86a36; outline:2px solid #f4a17d; outline-offset:2px; }
 .auth-input input { min-height:40px; border:0; outline:0; padding:0; }
+.auth-input input:focus-visible { border-color:transparent; outline:0; }
 .auth-password-toggle { display:grid; width:32px; height:32px; flex:0 0 auto; place-items:center; border:0; background:transparent; color:#687269; cursor:pointer; }
 .auth-submit { width:100%; min-height:46px; margin-top:4px; }
 .auth-switch { margin:20px 0 0; color:#687269; font-size:13px; text-align:center; }
