@@ -24,7 +24,7 @@ from .analytics.alerts import evaluate
 from .analytics.happiness import happiness_index
 from .db import get_session, init_db
 from .llm import LLMConfigurationError, LLMProviderError, answer_beekeeping_question, generate_advice, structure_voice_journal, _config, _request_json
-from .ai_assistant import assistant_prompt, build_apiary_context, check_rate_limit, clean_message, guard_message, sanitize_output
+from .ai_assistant import OUT_OF_SCOPE_REPLY, assistant_prompt, build_apiary_context, check_rate_limit, clean_message, guard_message, is_apiary_topic, sanitize_output
 from .models import AiChatMessage, Alert, Apiary, ApiaryCreate, ApiaryUpdate, ApiaryPhoto, ApiaryPhotoCreate, ApiaryPhotoUpdate, Hive, HiveCreate, HiveDevice, HiveDeviceCreate, HiveMedia, HiveMediaCreate, HiveProfileUpdate, JournalEntry, JournalEntryCreate, PesticideField, Reading, ReadingIn, RentalEmailAccess, RentalEmailOrder, RentalListing, RentalListingPhoto, RentalReview, RentalReviewPhoto, UserReport, Task, TaskCreate, User, TrustedDevice, AuthOtpCode
 from .rental_email import RentalEmailConfigurationError, digest, matches, new_code, new_token, send_verification_code
 from .weather import WeatherProviderError, get_weather
@@ -1561,10 +1561,12 @@ def post_ai_chat(data: ApiaryChatRequest, request: Request, user: User = Depends
     message = clean_message(data.message)
     check_rate_limit(_chat_key(request, user))
     context = build_apiary_context(s, data.apiary_id, user)
-    if guard_message(message):
-        reply = "Я могу отвечать только на вопросы о пасеке, ульях, погоде, тревогах и работе платформы."
+    history = _chat_history(s, data.apiary_id, user)
+    has_context = any(item.role == "assistant" for item in history)
+    if guard_message(message) or not is_apiary_topic(message, has_context=has_context):
+        reply = OUT_OF_SCOPE_REPLY
     else:
-        history = [{"role": item.role, "content": item.content} for item in _chat_history(s, data.apiary_id, user)]
+        history = [{"role": item.role, "content": item.content} for item in history]
         try:
             reply = _chat_llm(context, message, history)
         except LLMConfigurationError as exc:
