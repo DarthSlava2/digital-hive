@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 type Apiary = { id: number; name: string; region: string; lat: number; lon: number };
 type Hive = { id: number; apiary_id: number; number: number };
+type HiveMedia = { id: number; url: string; title: string; captured_at: string };
+type HiveProfile = { audio: HiveMedia[] };
 type Reading = {
   ts: string; temp_in: number; temp_out: number; humidity: number; co2_ppm: number;
   weight_kg: number; sound_db: number; sound_freq_hz: number; tilt_deg: number; lid_open: boolean;
@@ -13,6 +15,7 @@ type AlertItem = {
   id: number; hive_id: number; ts: string; kind: string; severity: "info" | "warn" | "critical";
   message: string; advice: string | null; resolved: boolean;
 };
+type TaskItem = { id: number; hive_id: number; title: string; due_at: string; done: boolean };
 type HistoryPoint = Reading & { count?: number };
 type LoadState = "loading" | "ready" | "empty" | "error";
 type Period = "24h" | "7d" | "30d";
@@ -120,14 +123,18 @@ function Gauge({ value }: { value: number | null }) {
 export default function Home() {
   const [apiaries, setApiaries] = useState<Apiary[]>([]);
   const [hives, setHives] = useState<Hive[]>([]);
+  const [apiarySummaries, setApiarySummaries] = useState<Summary[]>([]);
+  const [apiaryAlerts, setApiaryAlerts] = useState<AlertItem[]>([]);
   const [apiaryId, setApiaryId] = useState("");
   const [hiveId, setHiveId] = useState("");
   const [summary, setSummary] = useState<Summary | null>(null);
   const [latest, setLatest] = useState<Reading | null>(null);
+  const [hiveAudio, setHiveAudio] = useState<HiveMedia[]>([]);
   const [period, setPeriod] = useState<Period>("24h");
   const [history, setHistory] = useState<HistoryPoint[]>([]);
   const [historyState, setHistoryState] = useState<"loading" | "ready" | "empty" | "error">("loading");
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
+  const [upcomingTasks, setUpcomingTasks] = useState<TaskItem[]>([]);
   const [alertsState, setAlertsState] = useState<"loading" | "ready" | "error">("loading");
   const [showResolved, setShowResolved] = useState(false);
   const [alertAction, setAlertAction] = useState<number | null>(null);
@@ -189,6 +196,15 @@ export default function Home() {
   useEffect(() => { selection.current = { apiaryId, hiveId }; }, [apiaryId, hiveId]);
 
   useEffect(() => {
+    if (!hiveId || state !== "ready") { setHiveAudio([]); return; }
+    let cancelled = false;
+    getJson<HiveProfile>(`/api/hives/${hiveId}/profile`).then((profile) => {
+      if (!cancelled) setHiveAudio(profile.audio);
+    }).catch(() => { if (!cancelled) setHiveAudio([]); });
+    return () => { cancelled = true; };
+  }, [hiveId, state]);
+
+  useEffect(() => {
     if (!hiveId || state !== "ready") return;
     const selectedPeriod = periodOptions.find((item) => item.id === period)!;
     const end = new Date();
@@ -217,6 +233,33 @@ export default function Home() {
       .catch(() => { if (!cancelled) setAlertsState("error"); });
     return () => { cancelled = true; };
   }, [hiveId, showResolved, state]);
+
+  useEffect(() => {
+    if (!apiaryId || !hives.length) return;
+    let cancelled = false;
+    Promise.all(hives.map((hive) => getJson<TaskItem[]>(`/api/tasks?hive_id=${hive.id}`)))
+      .then((lists) => {
+        if (cancelled) return;
+        setUpcomingTasks(lists.flat().filter((task) => !task.done && new Date(task.due_at) >= new Date()).sort((a, b) => a.due_at.localeCompare(b.due_at)).slice(0, 5));
+      }).catch(() => { if (!cancelled) setUpcomingTasks([]); });
+    return () => { cancelled = true; };
+  }, [apiaryId, hives]);
+
+  useEffect(() => {
+    if (!hives.length) { setApiarySummaries([]); return; }
+    let cancelled = false;
+    Promise.all(hives.map((hive) => getJson<Summary>(`/api/hives/${hive.id}/summary`).catch(() => null)))
+      .then((items) => { if (!cancelled) setApiarySummaries(items.filter((item): item is Summary => item !== null)); });
+    return () => { cancelled = true; };
+  }, [hives]);
+  useEffect(() => {
+    if (!hives.length) { setApiaryAlerts([]); return; }
+    let cancelled = false;
+    Promise.all(hives.map((hive) => getJson<AlertItem[]>(`/api/alerts?hive_id=${hive.id}`)))
+      .then((lists) => { if (!cancelled) setApiaryAlerts(lists.flat()); })
+      .catch(() => { if (!cancelled) setApiaryAlerts([]); });
+    return () => { cancelled = true; };
+  }, [hives]);
 
   async function alertRequest(alertId: number, action: "resolve" | "advice") {
     setAlertAction(alertId);
@@ -281,7 +324,9 @@ export default function Home() {
           <div className="freshness"><span className="freshness-dot" /><div><strong>{reading ? freshness(reading.ts) : "Нет показаний"}</strong><span>{reading ? `Измерено ${formatDate(reading.ts)}` : "Свежесть неизвестна"}</span></div></div>
         </section>
 
-        {reading && <section className="metrics-section" aria-labelledby="metrics-title"><div className="section-heading"><h2 id="metrics-title">Последние показатели</h2><span>{metrics.length} параметров</span></div><div className="metric-grid">
+        <section className="apiary-kpis" aria-label="Сводные показатели пасеки"><article><span>Всего ульев</span><strong>{hives.length}</strong></article><article><span>Сбор мёда</span><strong>{apiarySummaries.reduce((sum, item) => sum + (item.latest?.weight_kg ?? 0), 0).toFixed(1)} кг</strong></article><article><span>Осмотры за 7 дней</span><strong>{apiaryAlerts.filter((item) => item.kind === "inspection" && Date.now() - new Date(item.ts).getTime() < 7 * 86400000).length}</strong></article><article><span>Тревоги</span><strong>{apiaryAlerts.filter((item) => !item.resolved).length}</strong></article><article><span>Риск роения</span><strong>{apiarySummaries.filter((item) => item.status === "critical" && item.latest.sound_freq_hz >= 400 && item.latest.sound_freq_hz <= 500).length}</strong></article><article><span>Активные датчики</span><strong>{apiarySummaries.length}</strong></article></section>
+        {apiarySummaries.length > 1 && <section className="apiary-sparks" aria-label="Динамика показателей по пасеке">{chartMetrics.map((metric) => <article key={metric.key}><span>{metric.label}</span><strong>{apiarySummaries.at(-1)?.latest[metric.key]} {metric.unit}</strong><div aria-hidden="true">{apiarySummaries.slice(-12).map((item, index) => <i key={item.hive_id} style={{ height: `${Math.max(6, Math.min(100, Number(item.latest[metric.key]) / Math.max(...apiarySummaries.map((row) => Number(row.latest[metric.key]))) * 100))}%`, background: index === apiarySummaries.length - 1 ? "#d9532f" : metric.color }} />)}</div></article>)}</section>}
+        {reading && <section className="metrics-section" aria-labelledby="metrics-title"><div className="section-heading"><h2 id="metrics-title">Последние показатели улья</h2><span>{metrics.length} параметров</span></div><div className="metric-grid">
           {metrics.map((metric) => <article className="metric" key={metric.label}><span className="metric-label">{metric.label}</span><strong>{metric.value}</strong><span className="metric-detail">{metric.detail}</span></article>)}
         </div></section>}
 
@@ -298,6 +343,14 @@ export default function Home() {
         <section className="events-section" aria-labelledby="events-title"><div className="section-heading"><h2 id="events-title">Текущая оценка</h2><span>По данным API</span></div>
           {summary ? <div className="event-row"><span className={`event-mark event-${summary.status}`} aria-hidden="true">{summary.status === "ok" ? "✓" : "!"}</span><div><strong>{statusLabel}</strong><p>{summary.status === "ok" ? "API не сообщает об отклонениях по текущей оценке." : "Текущая оценка API указывает на отклонения. Проверьте показатели улья."}</p></div><time dateTime={reading?.ts}>{reading ? formatDate(reading.ts) : ""}</time></div>
             : <p className="event-unavailable">Сводная оценка пока недоступна. Ниже показано последнее чтение без интерпретации состояния.</p>}
+        </section>
+
+        <section className="events-section" aria-labelledby="upcoming-title"><div className="section-heading"><h2 id="upcoming-title">Ближайшие события</h2><a className="text-action" href="/tasks">К календарю</a></div>
+          {upcomingTasks.length ? <div className="upcoming-list">{upcomingTasks.map((task) => <article key={task.id}><time dateTime={task.due_at}>{new Intl.DateTimeFormat("ru-RU", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(task.due_at))}</time><strong>{task.title}</strong><span>Улей № {hives.find((hive) => hive.id === task.hive_id)?.number ?? task.hive_id}</span></article>)}</div> : <p className="event-unavailable">Предстоящих задач нет.</p>}
+        </section>
+
+        <section className="events-section" aria-labelledby="sounds-title"><div className="section-heading"><h2 id="sounds-title">Звуки в ульях</h2><span>{reading ? `${reading.sound_freq_hz} Гц · ${reading.sound_db} дБ` : "Нет замеров"}</span></div>
+          {reading ? <div className="sound-player"><span className="sound-wave" aria-hidden="true">▂ ▄ ▆ ▃ ▅ ▂ ▄ ▆ ▃</span><p>Последний замер: {reading.sound_freq_hz} Гц, {reading.sound_db} дБ.</p>{hiveAudio.map((item) => <div key={item.id}><span>{item.title || "Аудиозапись"}</span><audio controls preload="none" src={item.url}>Аудиоплеер не поддерживается браузером.</audio></div>)}{hiveAudio.length === 0 && <p>Сохранённых аудиозаписей нет.</p>}</div> : <p className="event-unavailable">Звуковые замеры пока недоступны.</p>}
         </section>
 
         <section id="alerts" className="alerts-section" aria-labelledby="alerts-title">

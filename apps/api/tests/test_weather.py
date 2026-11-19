@@ -13,10 +13,10 @@ def provider_data():
         "timezone": "Europe/Moscow",
         "current": {"time": "2026-06-01T12:00", "temperature_2m": 21.4, "relative_humidity_2m": 58,
                     "apparent_temperature": 20.8, "is_day": 1, "precipitation": 0, "weather_code": 1,
-                    "wind_speed_10m": 12.3, "wind_direction_10m": 180},
-        "daily": {"time": ["2026-06-01", "2026-06-02"], "weather_code": [1, 3],
-                  "temperature_2m_max": [24.0, 22.0], "temperature_2m_min": [12.0, 11.0],
-                  "precipitation_probability_max": [10, 60]},
+                    "wind_speed_10m": 12.3, "wind_direction_10m": 180, "surface_pressure": 1000},
+        "daily": {"time": [f"2026-06-{day:02}" for day in range(1, 11)], "weather_code": [1] * 10,
+                  "temperature_2m_max": [24.0] * 10, "temperature_2m_min": [12.0] * 10,
+                  "precipitation_probability_max": [10] * 10},
     }
 
 
@@ -34,16 +34,25 @@ def test_weather_uses_open_meteo_and_caches_result(monkeypatch):
     assert first == second
     assert len(calls) == 1
     assert calls[0][0] == weather.OPEN_METEO_URL
-    assert calls[0][1]["forecast_days"] == 5
+    assert calls[0][1]["forecast_days"] == 10
+    assert "surface_pressure" in calls[0][1]["current"]
     assert calls[0][2] == 5
     assert first["current"]["temperature_2m"] == 21.4
-    assert first["daily"][1]["precipitation_probability_max"] == 60
+    assert first["daily"][1]["precipitation_probability_max"] == 10
+    assert first["current"]["pressure_hpa"] == 1000
+    assert first["current"]["pressure_mmhg"] == 750.1
 
 
 @pytest.mark.parametrize("failure", [TimeoutError(), OSError("offline")])
 def test_weather_provider_errors_are_normalized(failure):
     with pytest.raises(weather.WeatherProviderError, match="unavailable"):
         weather.get_weather(54.7, 55.9, lambda *args: (_ for _ in ()).throw(failure))
+
+
+def test_weather_uses_stale_cache_when_provider_is_offline():
+    weather._cache[(54.7,55.9)] = (0, {"daily": [], "current": {}, "timezone": "UTC"})
+    result = weather.get_weather(54.7,55.9,lambda *args: (_ for _ in ()).throw(OSError("offline")))
+    assert result["stale"] is True
 
 
 def test_weather_rejects_invalid_provider_payload():

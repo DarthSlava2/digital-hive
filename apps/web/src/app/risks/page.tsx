@@ -1,11 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 
 type Apiary = { id: number; name: string; region: string; lat: number; lon: number };
 type Weather = {
-  apiary_id: number; apiary_name: string; coordinates: { lat: number; lon: number }; timezone: string;
-  current: { time: string; temperature_2m: number; relative_humidity_2m: number; apparent_temperature: number; is_day: number; precipitation: number; weather_code: number; wind_speed_10m: number; wind_direction_10m: number };
+  apiary_id: number; apiary_name: string; coordinates: { lat: number; lon: number }; timezone: string; stale?: boolean;
+  current: { time: string; temperature_2m: number; relative_humidity_2m: number; apparent_temperature: number; is_day: number; precipitation: number; weather_code: number; wind_speed_10m: number; wind_direction_10m: number; pressure_hpa: number; pressure_mmhg: number };
   daily: { date: string; weather_code: number; temperature_2m_max: number; temperature_2m_min: number; precipitation_probability_max: number }[];
 };
 type PesticideField = {
@@ -15,8 +16,9 @@ type PesticideField = {
 };
 type PesticideRisks = {
   apiary_id: number; apiary_name: string; coordinates: { lat: number; lon: number };
-  radius_m: number; fields: PesticideField[]; warnings: PesticideField[];
+  radius_m: number; fields: PesticideField[]; warnings: PesticideField[]; pressure_hpa?: number;
 };
+const PesticideMap = dynamic(() => import("@/components/pesticide-map"), { ssr: false });
 
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const weatherLabels: Record<number, string> = { 0: "Ясно", 1: "Преимущественно ясно", 2: "Переменная облачность", 3: "Пасмурно", 45: "Туман", 48: "Изморозь", 51: "Лёгкая морось", 53: "Морось", 55: "Сильная морось", 61: "Небольшой дождь", 63: "Дождь", 65: "Сильный дождь", 71: "Небольшой снег", 73: "Снег", 75: "Сильный снег", 80: "Ливень", 81: "Сильный ливень", 82: "Очень сильный ливень", 95: "Гроза", 96: "Гроза с градом", 99: "Сильная гроза с градом" };
@@ -110,15 +112,7 @@ export default function RisksPage() {
       <div className="section-heading"><div><p className="section-kicker">ВНЕШНИЕ РИСКИ</p><h2 id="pesticide-title">Обработки рядом с пасекой</h2></div><span>Радиус {risks.radius_m / 1000} км</span></div>
       {risks.warnings.length > 0 && <div className="pesticide-alert" role="alert"><strong>Обработка в радиусе 3 км</strong><span>{risks.warnings.length} участок{risks.warnings.length === 1 ? "" : risks.warnings.length < 5 ? "а" : "ов"} с неистёкшим сроком ожидания. Размещение пасеки может быть небезопасно до указанной даты.</span></div>}
       <div className="pesticide-map-layout">
-        <div className="pesticide-map" role="img" aria-label={`Геосхема участков в радиусе 3 км от пасеки ${risks.apiary_name}`}>
-          <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-            <circle className="pesticide-radius" cx="50" cy="50" r="43.5" />
-            {risks.fields.map((field) => <path key={field.id} className={`pesticide-polygon pesticide-${field.risk_level}${field.is_active ? " pesticide-active" : ""}`} d={fieldPath(field, risks.coordinates)} />)}
-          </svg>
-          <span className="pesticide-apiary-marker" aria-hidden="true">П</span>
-          {risks.fields.map((field) => <span key={field.id} className="pesticide-map-label" style={{ left: `${50 + (projectPoint(field.polygon[0], risks.coordinates).x / 3450) * 50}%`, top: `${50 + (projectPoint(field.polygon[0], risks.coordinates).y / 3450) * 50}%` }}>{field.name}</span>)}
-          <span className="pesticide-map-scale">3 км</span>
-        </div>
+        <PesticideMap coordinates={risks.coordinates} fields={risks.fields} apiaryName={risks.apiary_name} />
         <div className="pesticide-list">
           {risks.fields.length ? risks.fields.map((field) => <article className="pesticide-field" key={field.id}>
             <div className="pesticide-field-heading"><strong>{field.name}</strong><span className={`hazard-badge hazard-${field.risk_level}`}>Класс {field.hazard_class}</span></div>
@@ -128,7 +122,7 @@ export default function RisksPage() {
           </article>) : <div className="pesticide-empty">В базе пока нет участков с зарегистрированными обработками в радиусе 3 км.</div>}
         </div>
       </div>
-      <p className="pesticide-map-note">Схема построена по координатам участков и пасеки; картографическая подложка не используется.</p>
+      <p className="pesticide-map-note">Картографические данные OpenStreetMap.</p>
     </section>}
     {!loading && current && weather && <>
       <section className="weather-current" aria-labelledby="weather-title">
@@ -138,11 +132,12 @@ export default function RisksPage() {
           <div><span>Влажность</span><strong>{current.relative_humidity_2m} %</strong></div>
           <div><span>Ветер</span><strong>{current.wind_speed_10m} км/ч</strong></div>
           <div><span>Осадки</span><strong>{current.precipitation} мм</strong></div>
+          <div><span>Давление</span><strong>{current.pressure_hpa} гПа · {current.pressure_mmhg} мм рт. ст.</strong></div>
         </div>
         <div className="weather-observed">Обновлено: {new Intl.DateTimeFormat("ru-RU", { dateStyle: "medium", timeStyle: "short", timeZone: weather.timezone }).format(new Date(current.time))}</div>
       </section>
       <section className="weather-forecast" aria-labelledby="forecast-title">
-        <div className="section-heading"><h2 id="forecast-title">Прогноз на 5 дней</h2><span>{weather.timezone}</span></div>
+        <div className="section-heading"><h2 id="forecast-title">Прогноз на 10 дней</h2><span>{weather.timezone}</span></div>
         <div className="forecast-list">{weather.daily.map((day) => <article className="forecast-day" key={day.date}>
           <time dateTime={day.date}>{new Intl.DateTimeFormat("ru-RU", { weekday: "short", day: "numeric", month: "short", timeZone: weather.timezone }).format(new Date(`${day.date}T12:00:00`))}</time>
           <span className="forecast-condition">{weatherDescription(day.weather_code)}</span>

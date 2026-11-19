@@ -9,6 +9,37 @@ def test_hive_requires_apiary(client):
     assert client.post("/api/hives", json={"apiary_id": 999, "number": 1}).status_code == 404
 
 
+def test_hive_profile_devices_and_media(client, hive):
+    profile_url = f"/api/hives/{hive['id']}/profile"
+    profile = client.get(profile_url)
+    assert profile.status_code == 200
+    assert profile.json()["frame_count"] == 10
+    updated = client.put(profile_url, json={
+        "frame_count": 9, "colony_strength": 8.5, "brood_frames": 4,
+        "inspection_tags": ["здоровая семья"], "queen_year": 2024,
+        "queen_mark": "A7", "queen_breed": "Карника",
+    })
+    assert updated.status_code == 200
+    assert updated.json()["queen_breed"] == "Карника"
+    device = client.post(f"/api/hives/{hive['id']}/devices", json={
+        "name": "Весы", "status": "warning", "battery_percent": 32,
+    })
+    assert device.status_code == 201
+    for kind in ("photo", "audio"):
+        response = client.post(f"/api/hives/{hive['id']}/media", json={
+            "kind": kind, "url": f"https://example.test/{kind}", "title": kind,
+        })
+        assert response.status_code == 201
+    result = client.get(profile_url).json()
+    assert result["devices"][0]["battery_percent"] == 32
+    assert result["photos"][0]["kind"] == "photo"
+    assert result["audio"][0]["kind"] == "audio"
+
+
+def test_hive_profile_media_unknown_hive(client):
+    assert client.get("/api/hives/999/profile").status_code == 404
+
+
 def test_ingest_and_raw(client, hive):
     rs = [make_reading(hive["id"], f"2026-06-01T10:{m:02d}:00Z", temp_in=34 + m / 10) for m in range(0, 30, 10)]
     assert client.post("/api/readings", json={"readings": rs}).json() == {"accepted": 3}

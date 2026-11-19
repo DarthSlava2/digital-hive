@@ -21,7 +21,7 @@ from .analytics.alerts import evaluate
 from .analytics.happiness import happiness_index
 from .db import get_session, init_db
 from .llm import LLMConfigurationError, LLMProviderError, generate_advice, structure_voice_journal
-from .models import Alert, Apiary, ApiaryCreate, Hive, HiveCreate, JournalEntry, JournalEntryCreate, PesticideField, Reading, ReadingIn, RentalEmailAccess, RentalEmailOrder, RentalListing, Task, TaskCreate
+from .models import Alert, Apiary, ApiaryCreate, Hive, HiveCreate, HiveDevice, HiveDeviceCreate, HiveMedia, HiveMediaCreate, HiveProfileUpdate, JournalEntry, JournalEntryCreate, PesticideField, Reading, ReadingIn, RentalEmailAccess, RentalEmailOrder, RentalListing, Task, TaskCreate
 from .rental_email import RentalEmailConfigurationError, digest, matches, new_code, new_token, send_verification_code
 from .weather import WeatherProviderError, get_weather
 from .voice import STTConfigurationError, STTProviderError, transcribe_audio
@@ -668,6 +668,45 @@ def get_hive(hive_id: int, s: Session = SessionDep):
     if not hive:
         raise HTTPException(404, "hive not found")
     return hive
+
+
+@app.get("/api/hives/{hive_id}/profile")
+def get_hive_profile(hive_id: int, s: Session = SessionDep):
+    hive = get_hive(hive_id, s)
+    devices = s.exec(select(HiveDevice).where(HiveDevice.hive_id == hive_id).order_by(HiveDevice.id)).all()
+    media = s.exec(select(HiveMedia).where(HiveMedia.hive_id == hive_id).order_by(HiveMedia.captured_at.desc(), HiveMedia.id.desc())).all()
+    return {**hive.model_dump(), "devices": [item.model_dump() for item in devices], "photos": [item.model_dump() for item in media if item.kind == "photo"], "audio": [item.model_dump() for item in media if item.kind == "audio"]}
+
+
+@app.put("/api/hives/{hive_id}/profile", response_model=Hive)
+def update_hive_profile(hive_id: int, data: HiveProfileUpdate, s: Session = SessionDep):
+    hive = get_hive(hive_id, s)
+    for key, value in data.model_dump().items():
+        setattr(hive, key, value)
+    s.add(hive)
+    s.commit()
+    s.refresh(hive)
+    return hive
+
+
+@app.post("/api/hives/{hive_id}/devices", response_model=HiveDevice, status_code=201)
+def add_hive_device(hive_id: int, data: HiveDeviceCreate, s: Session = SessionDep):
+    get_hive(hive_id, s)
+    device = HiveDevice(hive_id=hive_id, **data.model_dump())
+    s.add(device)
+    s.commit()
+    s.refresh(device)
+    return device
+
+
+@app.post("/api/hives/{hive_id}/media", response_model=HiveMedia, status_code=201)
+def add_hive_media(hive_id: int, data: HiveMediaCreate, s: Session = SessionDep):
+    get_hive(hive_id, s)
+    media = HiveMedia(hive_id=hive_id, **data.model_dump(exclude={"captured_at"}), captured_at=_utc(data.captured_at) if data.captured_at else datetime.now(timezone.utc))
+    s.add(media)
+    s.commit()
+    s.refresh(media)
+    return media
 
 
 class ReadingBatch(BaseModel):

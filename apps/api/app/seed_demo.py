@@ -47,6 +47,29 @@ class DemoClient(ApiClient):
 
 def seed_demo(client: DemoClient) -> dict[str, int]:
     hives = ensure_demo_structure(client)
+    for index, hive in enumerate(hives):
+        profile = client.get(f"/api/hives/{hive.id}/profile")
+        if profile.get("queen_year") is None:
+            client.request("PUT", f"/api/hives/{hive.id}/profile", {
+                "frame_count": 8 + index % 5, "colony_strength": round(6 + index % 5 * .7, 1),
+                "brood_frames": 3 + index % 4, "inspection_tags": ["демо", "осмотр пройден"],
+                "queen_year": 2023 + index % 4, "queen_mark": f"D{index + 1:02}",
+                "queen_breed": ("Карника", "Бакфаст", "Среднерусская")[index % 3],
+            })
+        if not profile.get("devices"):
+            client.post(f"/api/hives/{hive.id}/devices", {
+                "name": "Датчик улья", "status": "active", "battery_percent": 65 + index % 36,
+            })
+        if not profile.get("photos"):
+            client.post(f"/api/hives/{hive.id}/media", {
+                "kind": "photo", "url": "https://images.unsplash.com/photo-1587049352851-8d4e89133924?w=800",
+                "title": "Осмотр улья",
+            })
+        if not profile.get("audio"):
+            client.post(f"/api/hives/{hive.id}/media", {
+                "kind": "audio", "url": "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3",
+                "title": "Аудиозапись осмотра",
+            })
     apiaries = {item["name"]: item for item in client.get("/api/apiaries")}
     apiary_ids = [apiaries[f"Demo Apiary {number}"]["id"] for number in range(1, 4)]
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)

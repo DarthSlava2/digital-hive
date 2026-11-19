@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Literal, Optional
 
-from sqlalchemy import JSON, Column
+from sqlalchemy import JSON, Column, Enum as SAEnum
 from sqlmodel import Field, SQLModel
 
 
@@ -26,10 +26,57 @@ class HiveCreate(SQLModel):
     scheme_x: float = 0  # позиция на схеме пасеки, 0..1
     scheme_y: float = 0
     for_rent: bool = False
+    frame_count: int = Field(default=10, ge=0, le=100)
+    colony_strength: float = Field(default=7, ge=0, le=10)
+    brood_frames: int = Field(default=5, ge=0, le=100)
+    inspection_tags: list[str] = Field(default_factory=list, sa_column=Column(JSON))
+    queen_year: Optional[int] = None
+    queen_mark: Optional[str] = None
+    queen_breed: Optional[str] = None
 
 
 class Hive(HiveCreate, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
+
+
+class HiveProfileUpdate(SQLModel):
+    frame_count: int = Field(ge=0, le=100)
+    colony_strength: float = Field(ge=0, le=10)
+    brood_frames: int = Field(ge=0, le=100)
+    inspection_tags: list[str]
+    queen_year: Optional[int] = None
+    queen_mark: Optional[str] = None
+    queen_breed: Optional[str] = None
+
+
+class HiveDevice(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    hive_id: int = Field(foreign_key="hive.id", index=True)
+    name: str
+    status: str = "active"
+    battery_percent: int = Field(default=100, ge=0, le=100)
+
+
+class HiveMedia(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    hive_id: int = Field(foreign_key="hive.id", index=True)
+    kind: Literal["photo", "audio"] = Field(sa_column=Column(SAEnum("photo", "audio", name="hivemediakind"), nullable=False))
+    url: str
+    captured_at: datetime = Field(default_factory=utcnow)
+    title: str = ""
+
+
+class HiveDeviceCreate(SQLModel):
+    name: str = Field(min_length=1, max_length=120)
+    status: Literal["active", "warning", "offline"] = "active"
+    battery_percent: int = Field(default=100, ge=0, le=100)
+
+
+class HiveMediaCreate(SQLModel):
+    kind: Literal["photo", "audio"]
+    url: str = Field(min_length=1, max_length=2048)
+    captured_at: Optional[datetime] = None
+    title: str = Field(default="", max_length=200)
 
 
 class ReadingIn(SQLModel):

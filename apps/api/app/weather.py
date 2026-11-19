@@ -32,21 +32,29 @@ def get_weather(lat: float, lon: float, request_json: Callable | None = None) ->
         cached = _cache.get(key)
         if cached and cached[0] > now:
             return cached[1]
-        _cache.pop(key, None)
+        stale = cached
 
     try:
         data = (request_json or _request_json)(OPEN_METEO_URL, {
             "latitude": lat,
             "longitude": lon,
-            "current": "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,wind_speed_10m,wind_direction_10m",
+            "current": "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,wind_speed_10m,wind_direction_10m,surface_pressure",
             "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
-            "forecast_days": 5,
+            "forecast_days": 10,
             "timezone": "auto",
         }, TIMEOUT_SECONDS)
         result = _normalize_response(data)
     except WeatherProviderError:
+        if stale:
+            return {**stale[1], "stale": True}
+        with _cache_lock:
+            _cache.pop(key, None)
         raise
     except Exception as exc:
+        if stale:
+            return {**stale[1], "stale": True}
+        with _cache_lock:
+            _cache.pop(key, None)
         raise WeatherProviderError("Weather provider is unavailable") from exc
 
     with _cache_lock:
@@ -64,11 +72,16 @@ def _normalize_response(data: dict) -> dict:
         fields = ("weather_code", "temperature_2m_max", "temperature_2m_min", "precipitation_probability_max")
         if not times or any(len(daily[name]) != len(times) for name in fields):
             raise ValueError
+        if len(times) < 10:
+            raise ValueError
         current_fields = ("temperature_2m", "relative_humidity_2m", "apparent_temperature", "is_day", "precipitation", "weather_code", "wind_speed_10m", "wind_direction_10m")
         if any(name not in current for name in current_fields):
             raise ValueError
+        pressure = current.get("surface_pressure")
+        if pressure is None:
+            raise ValueError
         return {
-            "current": {"time": current["time"], **{name: current[name] for name in current_fields}},
+            "current": {"time": current["time"], **{name: current[name] for name in current_fields}, "pressure_hpa": pressure, "pressure_mmhg": round(pressure * 0.750061683, 1)},
             "daily": [{"date": times[i], **{name: daily[name][i] for name in fields}} for i in range(len(times))],
             "timezone": data.get("timezone", "UTC"),
         }
