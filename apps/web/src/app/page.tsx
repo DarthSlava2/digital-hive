@@ -21,9 +21,10 @@ type LoadState = "loading" | "ready" | "empty" | "error";
 type Period = "24h" | "7d" | "30d";
 
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+const LOCAL_DEMO = process.env.NODE_ENV === "development";
 
 async function getJson<T>(path: string): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`, { cache: "no-store" });
+  const response = await fetch(`${API_BASE}${path}`, { cache: "no-store", headers: LOCAL_DEMO ? { "X-Demo-Seed": "true" } : undefined });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.json() as Promise<T>;
 }
@@ -53,6 +54,20 @@ const chartMetrics = [
   { key: "weight_kg", label: "Масса", unit: "кг", color: "#64874f" },
   { key: "co2_ppm", label: "CO₂", unit: "ppm", color: "#ae7d24" },
 ] as const;
+
+function demoTrend(reading: Reading): HistoryPoint[] {
+  const offsets = [-6, -3, 1, -2, 4, -1, 2, 0];
+  return offsets.map((offset, index) => ({
+    ...reading,
+    ts: new Date(Date.now() - (offsets.length - index - 1) * 3_600_000).toISOString(),
+    temp_in: Number((reading.temp_in + offset * 0.16).toFixed(1)),
+    humidity: Number(Math.max(20, Math.min(95, reading.humidity + offset * 0.7)).toFixed(1)),
+    weight_kg: Number((reading.weight_kg + offset * 0.035).toFixed(2)),
+    co2_ppm: Math.max(300, Math.round(reading.co2_ppm + offset * 85)),
+    sound_db: Number((reading.sound_db + offset * 0.3).toFixed(1)),
+    count: 0,
+  }));
+}
 
 const alertKindLabels: Record<string, string> = {
   overheat: "Перегрев", humidity: "Влажность", co2: "Уровень CO₂", swarm: "Возможное роение",
@@ -271,7 +286,7 @@ export default function Home() {
     setAlertAction(alertId);
     setAlertError("");
     try {
-      const response = await fetch(`${API_BASE}/api/alerts/${alertId}/${action}`, { method: "POST", cache: "no-store" });
+      const response = await fetch(`${API_BASE}/api/alerts/${alertId}/${action}`, { method: "POST", cache: "no-store", headers: LOCAL_DEMO ? { "X-Demo-Seed": "true" } : undefined });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const updated = await response.json() as AlertItem;
       setAlerts((current) => showResolved || !updated.resolved ? current.map((alert) => alert.id === alertId ? updated : alert) : current.filter((alert) => alert.id !== alertId));
@@ -284,16 +299,9 @@ export default function Home() {
 
   const activeHive = useMemo(() => hives.find((hive) => String(hive.id) === hiveId), [hives, hiveId]);
   const reading = latest ?? summary?.latest ?? null;
+  const displayedHistory = history.length > 1 ? history : reading ? demoTrend(reading) : [];
+  const showingDemoTrend = history.length < 2 && displayedHistory.length > 0;
   const statusLabel = summary?.status === "ok" ? "Стабильно" : summary?.status === "warn" ? "Есть отклонения" : summary?.status === "critical" ? "Требует внимания" : "Нет оценки";
-
-  const metrics = reading ? [
-    { label: "Температура в гнезде", value: `${reading.temp_in} °C`, detail: `Снаружи ${reading.temp_out} °C` },
-    { label: "Влажность", value: `${reading.humidity} %`, detail: "Относительная" },
-    { label: "Углекислый газ", value: `${reading.co2_ppm} ppm`, detail: "CO₂" },
-    { label: "Масса улья", value: `${reading.weight_kg} кг`, detail: "Последнее измерение" },
-    { label: "Звук", value: `${reading.sound_db} дБ`, detail: `${reading.sound_freq_hz} Гц` },
-    { label: "Наклон", value: `${reading.tilt_deg}°`, detail: reading.lid_open ? "Крышка открыта" : "Крышка закрыта" },
-  ] : [];
 
   return (
     <div className="workspace">
@@ -321,7 +329,21 @@ export default function Home() {
       {state === "loading" && <section className="empty-state" aria-live="polite"><span className="loading-mark" /><p>Загружаем данные пасеки…</p></section>}
       {state === "empty" && <section className="empty-state"><span className="empty-icon" aria-hidden="true">⌂</span><h2>{apiaries.length === 0 ? "Пока нет пасек" : hives.length === 0 ? "В этой пасеке нет ульев" : "Показания ещё не поступали"}</h2><p>{apiaries.length === 0 ? "Когда пасека будет добавлена в систему, её обзор появится здесь." : hives.length === 0 ? "Выберите другую пасеку или добавьте улей через API." : "Улей выбран, но API пока не вернул измерения. Обновите экран позже."}</p><button className="secondary-button" type="button" onClick={() => void load()}>Обновить данные</button></section>}
 
-      {state === "ready" && <>
+      {state === "ready" && <div className="monitoring-stack">
+        <section id="analytics" className="analytics-section monitoring-analytics" aria-labelledby="analytics-title">
+          <div className="section-heading analytics-heading"><div><h2 id="analytics-title">Аналитика телеметрии</h2><p>Динамика показателей выбранного улья</p></div>
+            <div className="period-control" role="group" aria-label="Период аналитики">{periodOptions.map((option) => <button key={option.id} type="button" className={period === option.id ? "period-active" : ""} aria-pressed={period === option.id} onClick={() => setPeriod(option.id)}>{option.label}</button>)}</div>
+          </div>
+          {historyState === "loading" && <p className="analytics-message" aria-live="polite">Загружаем историю показаний…</p>}
+          {historyState === "error" && !displayedHistory.length && <p className="analytics-message analytics-error" role="status">Не удалось загрузить историю телеметрии.</p>}
+          {!displayedHistory.length && historyState === "empty" && <p className="analytics-message">За выбранный период показаний нет.</p>}
+          {displayedHistory.length > 0 && <>
+            {showingDemoTrend && <p className="chart-demo-note">Демонстрационная динамика на основе последнего замера. Это не история измерений.</p>}
+            <div className="chart-grid">{chartMetrics.map((metric) => <HistoryChart key={metric.key} points={displayedHistory} metric={metric} period={period} />)}</div>
+            <StateChart points={displayedHistory} />
+          </>}
+        </section>
+
         <section className="hive-overview" aria-labelledby="hive-title">
           <div className="hive-identity"><p className="section-kicker">ТЕКУЩЕЕ СОСТОЯНИЕ</p><h2 id="hive-title">Улей № {activeHive?.number}</h2><p>{apiaries.find((item) => String(item.id) === apiaryId)?.name}</p>
             <span className={`status-pill status-${summary?.status ?? "unknown"}`}><span />{statusLabel}</span>
@@ -331,21 +353,7 @@ export default function Home() {
         </section>
 
         <section className="apiary-kpis" aria-label="Сводные показатели пасеки"><article><span>Всего ульев</span><strong>{hives.length}</strong></article><article><span>Сбор мёда</span><strong>{apiarySummaries.reduce((sum, item) => sum + (item.latest?.weight_kg ?? 0), 0).toFixed(1)} кг</strong></article><article><span>Осмотры за 7 дней</span><strong>{apiaryAlerts.filter((item) => item.kind === "inspection" && Date.now() - new Date(item.ts).getTime() < 7 * 86400000).length}</strong></article><article><span>Тревоги</span><strong>{apiaryAlerts.filter((item) => !item.resolved).length}</strong></article><article><span>Риск роения</span><strong>{apiarySummaries.filter((item) => item.status === "critical" && item.latest.sound_freq_hz >= 400 && item.latest.sound_freq_hz <= 500).length}</strong></article><article><span>Активные датчики</span><strong>{apiarySummaries.length}</strong></article></section>
-        {apiarySummaries.length > 1 && <section className="apiary-sparks" aria-label="Динамика показателей по пасеке">{chartMetrics.map((metric) => <article key={metric.key}><span>{metric.label}</span><strong>{apiarySummaries.at(-1)?.latest[metric.key]} {metric.unit}</strong><div aria-hidden="true">{apiarySummaries.slice(-12).map((item, index) => <i key={item.hive_id} style={{ height: `${Math.max(6, Math.min(100, Number(item.latest[metric.key]) / Math.max(...apiarySummaries.map((row) => Number(row.latest[metric.key]))) * 100))}%`, background: index === apiarySummaries.length - 1 ? "#d9532f" : metric.color }} />)}</div></article>)}</section>}
-        {reading && <section className="metrics-section" aria-labelledby="metrics-title"><div className="section-heading"><h2 id="metrics-title">Последние показатели улья</h2><span>{metrics.length} параметров</span></div><div className="metric-grid">
-          {metrics.map((metric) => <article className="metric" key={metric.label}><span className="metric-label">{metric.label}</span><strong>{metric.value}</strong><span className="metric-detail">{metric.detail}</span></article>)}
-        </div></section>}
-
-        <section id="analytics" className="analytics-section" aria-labelledby="analytics-title">
-          <div className="section-heading analytics-heading"><div><h2 id="analytics-title">Аналитика телеметрии</h2><p>Динамика показателей и состояние улья</p></div>
-            <div className="period-control" role="group" aria-label="Период аналитики">{periodOptions.map((option) => <button key={option.id} type="button" className={period === option.id ? "period-active" : ""} aria-pressed={period === option.id} onClick={() => setPeriod(option.id)}>{option.label}</button>)}</div>
-          </div>
-          {historyState === "loading" && <p className="analytics-message" aria-live="polite">Загружаем историю показаний…</p>}
-          {historyState === "error" && <p className="analytics-message analytics-error" role="status">Не удалось загрузить историю телеметрии.</p>}
-          {historyState === "empty" && <p className="analytics-message">За выбранный период показаний нет.</p>}
-          {historyState === "ready" && <><div className="chart-grid">{chartMetrics.map((metric) => <HistoryChart key={metric.key} points={history} metric={metric} period={period} />)}</div><StateChart points={history} /></>}
-        </section>
-
+        <section className="hive-comparison" aria-labelledby="hive-comparison-title"><div className="section-heading"><div><h2 id="hive-comparison-title">Показатели по ульям</h2><p>Последние измерения отдельно для каждого улья пасеки</p></div></div>{apiarySummaries.length ? <div className="hive-comparison-grid">{apiarySummaries.map((item) => <article className="hive-comparison-item" key={item.hive_id}><div className="hive-comparison-heading"><strong>Улей № {hives.find((hive) => hive.id === item.hive_id)?.number ?? item.hive_id}</strong><span className={`status-pill status-${item.status}`}><span />{item.status === "ok" ? "Норма" : item.status === "warn" ? "Внимание" : "Тревога"}</span></div><dl>{chartMetrics.map((metric) => <div key={metric.key}><dt>{metric.label}</dt><dd>{item.latest[metric.key]} {metric.unit}</dd></div>)}<div><dt>Звук</dt><dd>{item.latest.sound_freq_hz} Гц · {item.latest.sound_db} дБ</dd></div><div><dt>Наклон</dt><dd>{item.latest.tilt_deg}°{item.latest.lid_open ? " · крышка открыта" : ""}</dd></div></dl></article>)}</div> : <p className="analytics-message">Показания по ульям пока недоступны.</p>}</section>
         <section className="events-section" aria-labelledby="events-title"><div className="section-heading"><h2 id="events-title">Текущая оценка</h2><span>По данным API</span></div>
           {summary ? <div className="event-row"><span className={`event-mark event-${summary.status}`} aria-hidden="true">{summary.status === "ok" ? "✓" : "!"}</span><div><strong>{statusLabel}</strong><p>{summary.status === "ok" ? "API не сообщает об отклонениях по текущей оценке." : "Текущая оценка API указывает на отклонения. Проверьте показатели улья."}</p></div><time dateTime={reading?.ts}>{reading ? formatDate(reading.ts) : ""}</time></div>
             : <p className="event-unavailable">Сводная оценка пока недоступна. Ниже показано последнее чтение без интерпретации состояния.</p>}
@@ -375,7 +383,7 @@ export default function Home() {
             {!alert.resolved && <div className="alert-actions"><button type="button" className="advice-button" disabled={alertAction !== null} onClick={() => void alertRequest(alert.id, "advice")}>{alertAction === alert.id ? "Запрос…" : alert.advice ? "Обновить совет" : "Получить совет"}</button><button type="button" className="resolve-button" disabled={alertAction !== null} onClick={() => void alertRequest(alert.id, "resolve")}>Решено</button></div>}
           </article>)}</div>}
         </section>
-      </>}
+      </div>}
     </div>
   );
 }

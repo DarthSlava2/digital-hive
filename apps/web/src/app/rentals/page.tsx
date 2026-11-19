@@ -8,6 +8,12 @@ type Photo = { id: number; url: string; caption?: string | null };
 type Listing = { id: number; title: string; description: string; price_rub: number; price_per_day?: number | null; hives_available: number; region?: string; address?: string; rating_avg: number; reviews_count: number; photos: Photo[]; apiary?: { name: string; honey_plants: string[] }; moderation_status?: string; moderation_comment?: string | null };
 type Apiary = { id: number; name: string; region: string };
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+const RENTAL_COVERS = [
+  "https://images.unsplash.com/photo-1473973266408-ed4e27abdd47?w=1100&q=85",
+  "https://images.unsplash.com/photo-1587049352851-8d4e89133924?w=1100&q=85",
+  "https://images.unsplash.com/photo-1490750967868-88aa4486c946?w=1100&q=85",
+];
+const FALLBACK_COVER = "https://images.unsplash.com/photo-1587049352851-8d4e89133924?w=1100&q=85";
 const labels: Record<string, string> = { pending: "На проверке", approved: "Опубликовано", rejected: "Отклонено", draft: "Черновик" };
 
 async function get<T>(path: string, init?: RequestInit): Promise<T> { const res = await fetch(`${API}${path}`, { cache: "no-store", credentials: "include", ...init }); if (!res.ok) throw new Error(`HTTP ${res.status}`); return res.json() as Promise<T>; }
@@ -54,9 +60,18 @@ export default function RentalsPage() {
 
   const shown = tab === "catalog" ? listings : mine;
   return <div className="workspace">
-    <header className="analytics-heading"><div><span className="workspace-tag">ТВОЙ УЛЕЙ</span><h1>Аренда ульев</h1></div><div className="period-control"><button type="button" aria-pressed={tab === "catalog"} onClick={() => setTab("catalog")}>Каталог</button><button type="button" aria-pressed={tab === "mine"} onClick={() => setTab("mine")}>Мои объявления</button></div></header>
+    <header className="rentals-heading"><div><p className="eyebrow">ТВОЙ УЛЕЙ · ПОЛЕВЫЕ ПАСЕКИ</p><h1>Аренда ульев</h1><p>Выберите место на сезон и следите за своей семьёй на пасеке.</p></div><div className="rental-tabs" role="group" aria-label="Раздел аренды"><button type="button" aria-pressed={tab === "catalog"} onClick={() => setTab("catalog")}>Каталог</button><button type="button" aria-pressed={tab === "mine"} onClick={() => setTab("mine")}>Мои объявления</button></div></header>
     {message && <p role="status" className="analytics-message">{message}</p>}
-    {tab === "catalog" && <div className="selectors"><label>Регион<input value={region} onChange={e => setRegion(e.target.value)} placeholder="Все регионы" /></label><label>Поиск<input value={query} onChange={e => setQuery(e.target.value)} placeholder="Название или описание" /></label></div>}
+    {tab === "catalog" && <><div className="rentals-filterbar"><label>Регион<input value={region} onChange={e => setRegion(e.target.value)} placeholder="Все регионы" /></label><label>Поиск<input value={query} onChange={e => setQuery(e.target.value)} placeholder="Пасека или медоносы" /></label><span>{listings.length} мест</span></div><section className="rental-list" aria-label="Объявления об аренде">{listings.length === 0 ? <p className="analytics-message">По этим условиям объявлений нет.</p> : listings.map((item, index) => {
+      const photo = item.photos[0]?.url;
+      const cover = photo ? (photo.startsWith("http") ? photo : `${API}${photo}`) : RENTAL_COVERS[index % RENTAL_COVERS.length];
+      return <Link className="rental-item" key={item.id} href={`/rentals/${item.id}`}>
+        <div className="rental-cover"><img src={cover} alt={`Пасека: ${item.title}`} loading={index > 1 ? "lazy" : "eager"} onError={(event) => { event.currentTarget.onerror = null; event.currentTarget.src = FALLBACK_COVER; }} /><span className="rental-cover-tag">Полевое размещение</span><span className="rental-cover-open">Смотреть пасеку <span aria-hidden="true">↗</span></span></div>
+        <div className="rental-card-body"><span className="rental-location">{item.address || item.region || item.apiary?.name || "Полевой участок"}</span><div className="rental-item-heading"><h2>{item.title}</h2><strong>{item.price_per_day ?? item.price_rub}<small> ₽ / день</small></strong></div>
+          <p className="rental-card-description">{item.description}</p><div className="rental-card-meta"><span>{item.hives_available} {item.hives_available === 1 ? "улей" : "ульев"}</span><span>{item.apiary?.honey_plants?.slice(0, 2).join(" · ") || "Медоносы рядом"}</span><span>★ {item.rating_avg.toFixed(1)} <small>({item.reviews_count})</small></span></div>
+        </div>
+      </Link>;
+    })}</section></>}
     {tab === "mine" && user && <section className="rental-detail"><h2>Новое объявление</h2><form className="rental-form" onSubmit={submit}>
       <label>Пасека<select required value={form.apiary_id} onChange={e => setForm({ ...form, apiary_id: e.target.value })}><option value="">Выберите пасеку</option>{apiaries.map(a => <option key={a.id} value={a.id}>{a.name} · {a.region}</option>)}</select></label>
       <label>Заголовок<input required maxLength={160} value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} /></label>
@@ -67,12 +82,6 @@ export default function RentalsPage() {
       <label>Фотографии<input name="photos" type="file" accept="image/jpeg,image/png,image/webp" multiple /></label>
       <button className="primary-button" disabled={busy || !user}>{busy ? "Сохраняем…" : "Отправить на проверку"}</button>
     </form><h2>Ваши объявления</h2></section>}
-    <section className="rental-list">{shown.length === 0 ? <p className="analytics-message">Объявлений пока нет.</p> : shown.map(item => <article className="rental-item" key={item.id}>
-      {item.photos[0] && <img src={`${API}${item.photos[0].url}`} alt={item.title} style={{ width: "100%", maxHeight: 240, objectFit: "cover" }} />}
-      <div className="rental-item-heading"><div><span className="rental-location">{item.address || item.region || item.apiary?.name}</span><h2>{item.title}</h2></div><strong>{item.price_per_day ?? item.price_rub} ₽<small> / день</small></strong></div>
-      <p>★ {item.rating_avg.toFixed(1)} · {item.reviews_count} отзывов · {item.hives_available} ульев</p><p>{item.apiary?.honey_plants?.join(", ")}</p><p>{item.description}</p>
-      {tab === "mine" && <p>{labels[item.moderation_status || "draft"]}{item.moderation_comment ? ` · ${item.moderation_comment}` : ""}</p>}
-      {tab === "catalog" && <Link className="secondary-button" href={`/rentals/${item.id}`}>Открыть объявление</Link>}
-    </article>)}</section>
+    {tab === "mine" && <section className="rental-list">{mine.length === 0 ? <p className="analytics-message">Ваших объявлений пока нет.</p> : mine.map((item, index) => <Link className="rental-item" key={item.id} href={`/rentals/${item.id}`}><div className="rental-cover"><img src={item.photos[0]?.url ? (item.photos[0].url.startsWith("http") ? item.photos[0].url : `${API}${item.photos[0].url}`) : RENTAL_COVERS[index % RENTAL_COVERS.length]} alt={`Пасека: ${item.title}`} loading="lazy" onError={(event) => { event.currentTarget.onerror = null; event.currentTarget.src = FALLBACK_COVER; }}/><span className="rental-cover-tag">{labels[item.moderation_status || "draft"]}</span><span className="rental-cover-open">Открыть объявление <span aria-hidden="true">↗</span></span></div><div className="rental-card-body"><span className="rental-location">{item.address || item.region || item.apiary?.name}</span><div className="rental-item-heading"><h2>{item.title}</h2><strong>{item.price_per_day ?? item.price_rub}<small> ₽ / день</small></strong></div><p className="rental-card-description">{item.description}</p></div></Link>)}</section>}
   </div>;
 }

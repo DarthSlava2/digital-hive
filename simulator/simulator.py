@@ -67,8 +67,14 @@ def ensure_demo_structure(client: ApiClient) -> list[HiveRef]:
         apiary = apiaries.get(name)
         if apiary is None:
             apiary = client.post("/api/apiaries", {
-                "name": name, "region": "Demo", "lat": 55.75 + apiary_index * 0.01,
-                "lon": 37.61 + apiary_index * 0.01,
+                "name": name, "region": "Полевой демонстрационный участок", "lat": 54.68 + apiary_index * 0.018,
+                "lon": 56.20 + apiary_index * 0.022,
+            })
+        elif apiary.get("region") == "Demo":
+            apiary = client.request("PATCH", f"/api/apiaries/{apiary['id']}", {
+                "region": "Полевой демонстрационный участок",
+                "lat": 54.68 + apiary_index * 0.018,
+                "lon": 56.20 + apiary_index * 0.022,
             })
         hives = {item["number"]: item for item in client.get(f"/api/apiaries/{apiary['id']}/hives")}
         for number in range(1, 16):

@@ -6,6 +6,7 @@ export type Apiary = { id: number; name: string; region: string; lat: number; lo
 type ApiaryContextValue = { apiaries: Apiary[]; selectedId: number | null; selectedApiary: Apiary | null; loading: boolean; error: string; refresh: () => Promise<void>; select: (id: number) => void };
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const STORAGE_KEY = "digital-hive-selected-apiary";
+const LOCAL_DEMO = process.env.NODE_ENV === "development";
 const Context = createContext<ApiaryContextValue | null>(null);
 
 export function useApiaries() {
@@ -22,7 +23,7 @@ export function ApiaryProvider({ children }: { children: React.ReactNode }) {
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const response = await fetch(`${API}/api/apiaries`, { cache: "no-store" });
+      const response = await fetch(`${API}/api/apiaries`, { cache: "no-store", headers: LOCAL_DEMO ? { "X-Demo-Seed": "true" } : undefined });
       if (!response.ok) throw new Error();
       const items = await response.json() as Apiary[];
       setApiaries(items);

@@ -70,3 +70,19 @@ def test_apiary_risks_ignore_invalid_polygons_and_distant_fields(client, hive):
 def test_apiary_risks_validate_apiary_and_not_found(client, hive):
     assert client.get("/api/apiaries/999/risks").status_code == 404
 
+
+def test_local_demo_apiary_gets_visible_pesticide_field(client, hive, monkeypatch):
+    monkeypatch.setenv("DIGITAL_HIVE_LOCAL_DEMO", "1")
+    apiary = client.post("/api/apiaries", json={
+        "name": "Demo Apiary pesticide", "region": "Demo", "lat": 54.7, "lon": 55.9,
+    }).json()
+
+    response = client.get(f"/api/apiaries/{apiary['id']}/risks")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert len(payload["fields"]) == 1
+    assert payload["fields"][0]["name"].startswith("Демо-обработка")
+    assert payload["fields"][0]["is_active"] is True
+    assert payload["fields"][0]["distance_m"] < payload["radius_m"]
+

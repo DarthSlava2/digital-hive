@@ -7,12 +7,15 @@ type Hive = { id: number; apiary_id: number; number: number };
 type TaskItem = { id: number; hive_id: number; title: string; due_at: string; remind_at: string | null; assignee: string | null; done: boolean };
 
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+const LOCAL_DEMO = process.env.NODE_ENV === "development";
 const monthFormatter = new Intl.DateTimeFormat("ru-RU", { month: "long", year: "numeric" });
 const dateFormatter = new Intl.DateTimeFormat("ru-RU", { weekday: "long", day: "numeric", month: "long" });
 const timeFormatter = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" });
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`, { cache: "no-store", ...init });
+  const headers = new Headers(init?.headers);
+  if (LOCAL_DEMO) headers.set("X-Demo-Seed", "true");
+  const response = await fetch(`${API_BASE}${path}`, { cache: "no-store", ...init, headers });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.json() as Promise<T>;
 }

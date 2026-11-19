@@ -21,10 +21,11 @@ type PesticideRisks = {
 const PesticideMap = dynamic(() => import("@/components/pesticide-map"), { ssr: false });
 
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+const LOCAL_DEMO = process.env.NODE_ENV === "development";
 const weatherLabels: Record<number, string> = { 0: "Ясно", 1: "Преимущественно ясно", 2: "Переменная облачность", 3: "Пасмурно", 45: "Туман", 48: "Изморозь", 51: "Лёгкая морось", 53: "Морось", 55: "Сильная морось", 61: "Небольшой дождь", 63: "Дождь", 65: "Сильный дождь", 71: "Небольшой снег", 73: "Снег", 75: "Сильный снег", 80: "Ливень", 81: "Сильный ливень", 82: "Очень сильный ливень", 95: "Гроза", 96: "Гроза с градом", 99: "Сильная гроза с градом" };
 
 async function request<T>(path: string): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`, { cache: "no-store" });
+  const response = await fetch(`${API_BASE}${path}`, { cache: "no-store", headers: LOCAL_DEMO ? { "X-Demo-Seed": "true" } : undefined });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.json() as Promise<T>;
 }
@@ -59,6 +60,7 @@ export default function RisksPage() {
   const [riskError, setRiskError] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [tab, setTab] = useState<"map" | "weather">("map");
 
   const loadWeather = useCallback(async (id: string) => {
     if (!id) { setWeather(null); setRisks(null); setLoading(false); return; }
@@ -107,11 +109,12 @@ export default function RisksPage() {
       {selectedApiary && <span className="hive-caption">{selectedApiary.lat.toFixed(3)}, {selectedApiary.lon.toFixed(3)}</span>}
     </div>
 
+    <div className="risks-tabs" role="tablist" aria-label="Внешние условия"><button type="button" role="tab" aria-selected={tab === "map"} className={tab === "map" ? "risks-tab-active" : ""} onClick={() => setTab("map")}>Карта обработок</button><button type="button" role="tab" aria-selected={tab === "weather"} className={tab === "weather" ? "risks-tab-active" : ""} onClick={() => setTab("weather")}>Погода</button></div>
     {error && <div className="notice notice-error" role="alert"><div>{error}</div><button type="button" onClick={() => void loadWeather(apiaryId)}>Повторить</button></div>}
     {loading && <section className="empty-state" aria-live="polite"><span className="loading-mark" /><p>Загружаем прогноз…</p></section>}
     {riskError && <div className="notice notice-error" role="alert">{riskError}</div>}
     {!loading && !error && !apiaries.length && <section className="empty-state"><h2>Пока нет пасек</h2><p>Добавьте пасеку с координатами, чтобы получить прогноз погоды.</p></section>}
-    {!loading && !riskError && risks && <section className="pesticide-section" aria-labelledby="pesticide-title">
+    {!loading && !riskError && risks && tab === "map" && <section className="pesticide-section" aria-labelledby="pesticide-title">
       <div className="section-heading"><div><p className="section-kicker">ВНЕШНИЕ РИСКИ</p><h2 id="pesticide-title">Обработки рядом с пасекой</h2></div><span>Радиус {risks.radius_m / 1000} км</span></div>
       {risks.warnings.length > 0 && <div className="pesticide-alert" role="alert"><strong>Обработка в радиусе 3 км</strong><span>{risks.warnings.length} участок{risks.warnings.length === 1 ? "" : risks.warnings.length < 5 ? "а" : "ов"} с неистёкшим сроком ожидания. Размещение пасеки может быть небезопасно до указанной даты.</span></div>}
       <div className="pesticide-map-layout">
@@ -127,7 +130,7 @@ export default function RisksPage() {
       </div>
       <p className="pesticide-map-note">Картографические данные OpenStreetMap.</p>
     </section>}
-    {!loading && current && weather && <>
+    {!loading && current && weather && tab === "weather" && <>
       <section className="weather-current" aria-labelledby="weather-title">
         <div className="weather-current-main"><p className="section-kicker">СЕЙЧАС · {weather.apiary_name}</p><h2 id="weather-title">{current.temperature_2m}°</h2><p>{weatherDescription(current.weather_code)}</p></div>
         <div className="weather-details">

@@ -7,6 +7,7 @@ import { useAuth } from "@/components/auth-provider";
 import { useApiaries } from "@/components/apiary-provider";
 
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+const LOCAL_DEMO = process.env.NODE_ENV === "development";
 const navigation = [
   { label: "Мониторинг", href: "/", icon: "◉" },
   { label: "Аналитика", href: "/analytics", icon: "⌁" },
@@ -19,9 +20,9 @@ const navigation = [
   { label: "Мои аренды", href: "/rentals#renter-cabinet", icon: "▣" },
 ];
 const services: { label: string; href: string }[] = [
-  { label: "# ТвойУлей", href: "/rentals" },
-  { label: "# Этикетки", href: "/label" },
-  { label: "# ВСД Меркурий", href: "/mercury" },
+  { label: "Твой улей", href: "/rentals" },
+  { label: "Этикетки", href: "/label" },
+  { label: "ВСД Меркурий", href: "/mercury" },
 ];
 type AlertItem = { id: number; hive_id: number; ts: string; message: string; resolved: boolean };
 
@@ -45,8 +46,8 @@ export function Sidebar() {
   useEffect(() => {
     let cancelled = false;
     Promise.all([
-      fetch(`${API}/api/alerts`, { cache: "no-store" }).then((response) => { if (!response.ok) throw new Error(); return response.json() as Promise<AlertItem[]>; }),
-      fetch(`${API}/api/apiaries`, { cache: "no-store" }).then((response) => { if (!response.ok) throw new Error(); return response.json() as Promise<{ id: number; name: string; region: string }[]>; }),
+      fetch(`${API}/api/alerts`, { cache: "no-store", headers: LOCAL_DEMO ? { "X-Demo-Seed": "true" } : undefined }).then((response) => { if (!response.ok) throw new Error(); return response.json() as Promise<AlertItem[]>; }),
+      fetch(`${API}/api/apiaries`, { cache: "no-store", headers: LOCAL_DEMO ? { "X-Demo-Seed": "true" } : undefined }).then((response) => { if (!response.ok) throw new Error(); return response.json() as Promise<{ id: number; name: string; region: string }[]>; }),
     ]).then(([alertItems, apiaryItems]) => {
       if (cancelled) return;
       setAlerts(alertItems); setApiaries(apiaryItems);
@@ -84,7 +85,7 @@ export function Sidebar() {
         <button className="sidebar-utility" type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
           <span aria-hidden="true">♧</span> Уведомления <span className="unread-count">{alerts.filter((item) => !readIds.includes(item.id)).length}</span>
         </button>
-        {open && <section className="notification-popover" aria-label="Уведомления">
+        {open && <div className="notification-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(false); }}><section className="notification-popover" role="dialog" aria-modal="true" aria-label="Уведомления">
           <div className="notification-heading"><strong>Уведомления</strong><button type="button" aria-label="Закрыть уведомления" onClick={() => setOpen(false)}>×</button></div>
           <div className="notification-tabs" role="group" aria-label="Статус уведомлений">
             {([["unread", "Не прочитанные"], ["read", "Прочитанные"], ["all", "Все"]] as const).map(([key, label]) => <button key={key} type="button" className={filter === key ? "notification-tab-active" : ""} aria-pressed={filter === key} onClick={() => setFilter(key)}>{label}</button>)}
@@ -94,7 +95,7 @@ export function Sidebar() {
             <label>Дата<input type="date" value={date} onChange={(event) => setDate(event.target.value)} /></label>
           </div>
           <div className="notification-list">{loadError ? <p role="status">Не удалось загрузить уведомления.</p> : visibleAlerts.length ? visibleAlerts.map((item) => <Link key={item.id} href={`/alerts?hive_id=${item.hive_id}&resolved=${item.resolved}`} onClick={() => { const next = Array.from(new Set([...readIds, item.id])); setReadIds(next); localStorage.setItem("digital-hive-read-alerts", JSON.stringify(next)); setOpen(false); }}><strong>Улей № {item.hive_id}</strong><span>{item.message}</span><time>{new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "short" }).format(new Date(item.ts))}</time></Link>) : <p>Уведомлений нет</p>}</div>
-        </section>}
+        </section></div>}
         <button className="sidebar-utility" type="button" aria-expanded={globalSearchOpen} onClick={() => setGlobalSearchOpen((value) => !value)}><span aria-hidden="true">⌕</span> Поиск</button>
         {globalSearchOpen && <div className="global-search"><label>Поиск по страницам<input autoFocus type="search" value={searchText} onChange={(event) => setSearchText(event.target.value)} placeholder="Раздел или сервис" /></label><div>{[...navigation.map(({ label, href }) => ({ label, href })), ...services].filter((item) => !searchText || item.label.toLocaleLowerCase("ru-RU").includes(searchText.toLocaleLowerCase("ru-RU"))).map((item) => <Link key={item.href} href={item.href} onClick={() => setGlobalSearchOpen(false)}>{item.label}</Link>)}</div></div>}
         <label className="apiary-select">ПАСЕКА<select value={selectedId ?? ""} onChange={(event) => select(Number(event.target.value))} disabled={!activeApiaries.length}><option value="">Нет пасек</option>{activeApiaries.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><Link href="/apiaries">Управление пасеками</Link></label>
@@ -112,7 +113,6 @@ export function Sidebar() {
         <div className="sidebar-footer"><span className="footer-dot" /><span>Платформа готова</span></div>
       </aside>
       <header className="service-header" aria-label="Сервисы">
-        {services.map((service) => <Link key={service.href} href={service.href}>{service.label}</Link>)}
       </header>
     </>
   );

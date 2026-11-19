@@ -10,6 +10,7 @@ type Fields = {
 };
 
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+const LOCAL_DEMO = process.env.NODE_ENV === "development";
 const STORAGE_KEY = "mercury-vsd-session";
 const initial: Fields = {
   apiary_id: "", recipient: "", product_name: "Мёд натуральный", weight_kg: "",
@@ -30,7 +31,7 @@ export default function MercuryPage() {
       if (saved) setDocuments(JSON.parse(saved) as Vsd[]);
     } catch { setDocuments([]); }
     let cancelled = false;
-    fetch(`${API}/api/apiaries`, { cache: "no-store" })
+    fetch(`${API}/api/apiaries`, { cache: "no-store", headers: LOCAL_DEMO ? { "X-Demo-Seed": "true" } : undefined })
       .then(async (response) => { if (!response.ok) throw new Error(); return response.json() as Promise<Apiary[]>; })
       .then((items) => {
         if (!cancelled) {
@@ -48,7 +49,7 @@ export default function MercuryPage() {
     event.preventDefault(); setError(""); setNotice(""); setLoading(true);
     try {
       const response = await fetch(`${API}/api/fgis/mercury/vsd`, {
-        method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },
+        method: "POST", cache: "no-store", headers: { "Content-Type": "application/json", ...(LOCAL_DEMO ? { "X-Demo-Seed": "true" } : {}) },
         body: JSON.stringify({ ...fields, apiary_id: Number(fields.apiary_id), weight_kg: Number(fields.weight_kg) }),
       });
       if (!response.ok) throw new Error();
@@ -64,7 +65,7 @@ export default function MercuryPage() {
   async function download(documentId: string) {
     setError("");
     try {
-      const response = await fetch(`${API}/api/fgis/mercury/vsd/${encodeURIComponent(documentId)}/pdf`, { cache: "no-store" });
+      const response = await fetch(`${API}/api/fgis/mercury/vsd/${encodeURIComponent(documentId)}/pdf`, { cache: "no-store", headers: LOCAL_DEMO ? { "X-Demo-Seed": "true" } : undefined });
       if (!response.ok) throw new Error();
       const url = URL.createObjectURL(await response.blob());
       const anchor = document.createElement("a"); anchor.href = url; anchor.download = `vsd-${documentId}.pdf`;

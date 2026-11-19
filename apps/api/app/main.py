@@ -23,8 +23,9 @@ from sqlmodel import Session, select
 from .analytics.alerts import evaluate
 from .analytics.happiness import happiness_index
 from .db import get_session, init_db
-from .llm import LLMConfigurationError, LLMProviderError, generate_advice, structure_voice_journal
-from .models import Alert, Apiary, ApiaryCreate, ApiaryUpdate, ApiaryPhoto, ApiaryPhotoCreate, ApiaryPhotoUpdate, Hive, HiveCreate, HiveDevice, HiveDeviceCreate, HiveMedia, HiveMediaCreate, HiveProfileUpdate, JournalEntry, JournalEntryCreate, PesticideField, Reading, ReadingIn, RentalEmailAccess, RentalEmailOrder, RentalListing, RentalListingPhoto, RentalReview, RentalReviewPhoto, UserReport, Task, TaskCreate, User, TrustedDevice, AuthOtpCode
+from .llm import LLMConfigurationError, LLMProviderError, answer_beekeeping_question, generate_advice, structure_voice_journal, _config, _request_json
+from .ai_assistant import assistant_prompt, build_apiary_context, check_rate_limit, clean_message, guard_message, sanitize_output
+from .models import AiChatMessage, Alert, Apiary, ApiaryCreate, ApiaryUpdate, ApiaryPhoto, ApiaryPhotoCreate, ApiaryPhotoUpdate, Hive, HiveCreate, HiveDevice, HiveDeviceCreate, HiveMedia, HiveMediaCreate, HiveProfileUpdate, JournalEntry, JournalEntryCreate, PesticideField, Reading, ReadingIn, RentalEmailAccess, RentalEmailOrder, RentalListing, RentalListingPhoto, RentalReview, RentalReviewPhoto, UserReport, Task, TaskCreate, User, TrustedDevice, AuthOtpCode
 from .rental_email import RentalEmailConfigurationError, digest, matches, new_code, new_token, send_verification_code
 from .weather import WeatherProviderError, get_weather
 from .voice import STTConfigurationError, STTProviderError, transcribe_audio
@@ -80,6 +81,22 @@ def current_user(
     x_forwarded_for: str | None = Header(None),
     s: Session = SessionDep,
 ) -> User:
+    local_demo_mode = (
+        os.getenv("DIGITAL_HIVE_LOCAL_DEMO") == "1"
+        and request.client is not None
+        and request.client.host in {"127.0.0.1", "::1", "testclient"}
+        and not request.headers.get("x-forwarded-for")
+    )
+    if local_demo_mode:
+        user = s.exec(select(User).where(User.email == "user@digital-hive.local")).first()
+        if not user:
+            user = User(email="user@digital-hive.local", full_name="Демо-пользователь")
+            s.add(user)
+            s.commit()
+            s.refresh(user)
+        if user.is_blocked:
+            raise HTTPException(403, user.block_reason or "account is blocked")
+        return user
     token = x_session_token or dh_session
     if authorization and authorization.lower().startswith("bearer "):
         token = authorization[7:].strip()
@@ -1249,6 +1266,28 @@ def _owned_apiary(apiary_id: int, s: Session, user: User) -> Apiary:
     return apiary
 
 
+def _ensure_local_demo_pesticide(apiary: Apiary, s: Session) -> None:
+    """Keep the local demo map useful even when an old database predates demo fields."""
+    if os.getenv("DIGITAL_HIVE_LOCAL_DEMO") != "1":
+        return
+    name = f"Демо-обработка · {apiary.name}"
+    field = s.exec(select(PesticideField).where(PesticideField.name == name)).first()
+    if field:
+        return
+    lat, lon = float(apiary.lat), float(apiary.lon)
+    field = PesticideField(
+        name=name,
+        owner="Демо-агрохозяйство",
+        chemical="Средство защиты растений (демо)",
+        hazard_class=2,
+        polygon=[[lat + 0.010, lon + 0.010], [lat + 0.010, lon + 0.017], [lat + 0.015, lon + 0.017], [lat + 0.015, lon + 0.010]],
+        treated_at=datetime.now(timezone.utc) - timedelta(hours=4),
+        safe_after=datetime.now(timezone.utc) + timedelta(days=2),
+    )
+    s.add(field)
+    s.commit()
+
+
 @app.get("/api/apiaries", response_model=list[Apiary])
 def list_apiaries(user: User = Depends(require_active_user), s: Session = SessionDep):
     return _visible_apiaries(s, user)
@@ -1263,6 +1302,7 @@ def list_pesticides(s: Session = SessionDep):
 @app.get("/api/apiaries/{apiary_id}/risks")
 def apiary_pesticide_risks(apiary_id: int, user: User = Depends(require_active_user), s: Session = SessionDep):
     apiary = _owned_apiary(apiary_id, s, user)
+    _ensure_local_demo_pesticide(apiary, s)
     if not _valid_coordinate(apiary.lat, apiary.lon):
         raise HTTPException(422, "apiary coordinates are invalid")
 
@@ -1451,6 +1491,106 @@ class ReadingBatch(BaseModel):
     readings: list[ReadingIn]
 
 
+class BeekeepingQuestion(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("question")
+    @classmethod
+    def question_must_not_be_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("question must not be blank")
+        return value
+
+
+class ApiaryChatRequest(BaseModel):
+    apiary_id: int
+    message: str = Field(min_length=1, max_length=2000)
+
+
+def _chat_key(request: Request, user: User) -> str:
+    return f"user:{user.id}" if user.id is not None else f"ip:{_client_ip(request)}"
+
+
+def _chat_llm(context: dict, message: str, history: list[dict]) -> str:
+    api_key, base_url, model = _config()
+    payload = {
+        "model": model,
+        "temperature": 0.2,
+        "messages": assistant_prompt(context, message, history),
+    }
+    data = _request_json(
+        f"{base_url}/chat/completions",
+        {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        payload,
+        10.0,
+    )
+    try:
+        content = data["choices"][0]["message"]["content"]
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError
+        return sanitize_output(content.strip())
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
+        raise LLMProviderError("LLM provider returned an invalid response") from exc
+
+
+def _local_demo_chat(context: dict) -> str:
+    """Useful local demo response when no external LLM is configured."""
+    return (
+        f"Сводка по пасеке «{context['apiary']['name']}»: {len(context.get('hives', []))} ульев, "
+        f"активных тревог: {len(context.get('active_alerts', []))}. "
+        "Показатели являются демонстрационными. Откройте карточки ульев и проверьте тревоги перед осмотром."
+    )
+
+
+def _chat_history(s: Session, apiary_id: int, user: User) -> list[AiChatMessage]:
+    return list(reversed(s.exec(
+        select(AiChatMessage).where(AiChatMessage.apiary_id == apiary_id, AiChatMessage.user_id == user.id)
+        .order_by(AiChatMessage.created_at.desc(), AiChatMessage.id.desc()).limit(30)
+    ).all()))
+
+
+@app.get("/api/ai/chat")
+def get_ai_chat(apiary_id: int, user: User = Depends(require_active_user), s: Session = SessionDep):
+    build_apiary_context(s, apiary_id, user)
+    return {"messages": [item.model_dump() for item in _chat_history(s, apiary_id, user)]}
+
+
+@app.post("/api/ai/chat")
+def post_ai_chat(data: ApiaryChatRequest, request: Request, user: User = Depends(require_active_user), s: Session = SessionDep):
+    message = clean_message(data.message)
+    check_rate_limit(_chat_key(request, user))
+    context = build_apiary_context(s, data.apiary_id, user)
+    if guard_message(message):
+        reply = "Я могу отвечать только на вопросы о пасеке, ульях, погоде, тревогах и работе платформы."
+    else:
+        history = [{"role": item.role, "content": item.content} for item in _chat_history(s, data.apiary_id, user)]
+        try:
+            reply = _chat_llm(context, message, history)
+        except LLMConfigurationError as exc:
+            if os.getenv("DIGITAL_HIVE_LOCAL_DEMO") == "1":
+                reply = _local_demo_chat(context)
+            else:
+                raise HTTPException(503, str(exc)) from exc
+        except LLMProviderError as exc:
+            raise HTTPException(502, str(exc)) from exc
+    now = datetime.now(timezone.utc)
+    user_message = AiChatMessage(user_id=user.id, apiary_id=data.apiary_id, role="user", content=message, created_at=now)
+    s.add(user_message)
+    s.add(AiChatMessage(user_id=user.id, apiary_id=data.apiary_id, role="assistant", content=reply, created_at=now))
+    s.commit()
+    return {"reply": reply, "message": {"role": "assistant", "content": reply}, "messages": [{"role": "user", "content": message}, {"role": "assistant", "content": reply}], "context_summary": {"apiary_name": context["apiary"]["name"], "hives_count": len(context.get("hives", [])), "active_alerts": len(context.get("active_alerts", []))}}
+
+
+@app.delete("/api/ai/chat")
+def delete_ai_chat(apiary_id: int, user: User = Depends(require_active_user), s: Session = SessionDep):
+    build_apiary_context(s, apiary_id, user)
+    for item in s.exec(select(AiChatMessage).where(AiChatMessage.apiary_id == apiary_id, AiChatMessage.user_id == user.id)).all():
+        s.delete(item)
+    s.commit()
+    return {"deleted": True}
+
+
 @app.post("/api/readings", status_code=201)
 def ingest_readings(batch: ReadingBatch, s: Session = SessionDep):
     hive_ids = {r.hive_id for r in batch.readings}
@@ -1535,6 +1675,31 @@ def advise_alert(alert_id: int, s: Session = SessionDep):
     s.commit()
     s.refresh(alert)
     return alert
+
+
+@app.post("/api/hives/{hive_id}/assistant")
+def beekeeping_assistant(hive_id: int, data: BeekeepingQuestion, s: Session = SessionDep):
+    hive = s.get(Hive, hive_id)
+    if not hive:
+        raise HTTPException(404, "hive not found")
+    reading = s.exec(
+        select(Reading).where(Reading.hive_id == hive_id).order_by(Reading.ts.desc(), Reading.id.desc())
+    ).first()
+    alerts = s.exec(
+        select(Alert).where(Alert.hive_id == hive_id, Alert.resolved.is_(False))
+        .order_by(Alert.ts.desc(), Alert.id.desc()).limit(5)
+    ).all()
+    journal = s.exec(
+        select(JournalEntry).where(JournalEntry.hive_id == hive_id)
+        .order_by(JournalEntry.ts.desc(), JournalEntry.id.desc()).limit(5)
+    ).all()
+    try:
+        answer = answer_beekeeping_question(data.question, hive, reading, alerts, journal)
+    except LLMConfigurationError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except LLMProviderError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    return {"hive_id": hive_id, "answer": answer, "disclaimer": "Информационный совет; для оценки состояния пасеки обратитесь к специалисту."}
 
 
 @app.get("/api/tasks", response_model=list[Task])

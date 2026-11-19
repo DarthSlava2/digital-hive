@@ -5,6 +5,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const DEVICE_KEY = "digital-hive-device-token";
 const TOKEN_KEY = "digital-hive-access-token";
+const LOCAL_DEMO = process.env.NODE_ENV === "development";
 
 export type UserProfile = { id: number; email: string; name: string; full_name?: string; phone?: string | null; avatar_url?: string | null; role?: string };
 type AuthContextValue = { user: UserProfile | null; loading: boolean; token: string | null; refresh: () => Promise<void>; login: (token: string, user?: UserProfile) => Promise<void>; logout: () => Promise<void>; request: (path: string, init?: RequestInit) => Promise<Response> };
@@ -21,6 +22,7 @@ export function AuthProvider({ children }: Readonly<{ children: React.ReactNode 
 
   const request = useCallback((path: string, init: RequestInit = {}) => {
     const headers = new Headers(init.headers);
+    if (LOCAL_DEMO) headers.set("X-Demo-Seed", "true");
     const device = deviceId(); if (device) headers.set("X-Device-Token", device);
     if (token) headers.set("Authorization", `Bearer ${token}`);
     return fetch(`${API}${path}`, { ...init, headers, credentials: "include", cache: "no-store" });
@@ -30,6 +32,7 @@ export function AuthProvider({ children }: Readonly<{ children: React.ReactNode 
     const stored = localStorage.getItem(TOKEN_KEY);
     if (stored) setToken(stored);
     const headers = new Headers(); const device = deviceId(); if (device) headers.set("X-Device-Token", device);
+    if (LOCAL_DEMO) headers.set("X-Demo-Seed", "true");
     if (stored) headers.set("Authorization", `Bearer ${stored}`);
     const response = await fetch(`${API}/api/users/me`, { headers, credentials: "include", cache: "no-store" });
     if (response.ok) { const profile = await response.json() as UserProfile & { access_token?: string }; if (profile.access_token) { localStorage.setItem(TOKEN_KEY, profile.access_token); setToken(profile.access_token); } setUser({ ...profile, name: profile.full_name || profile.name }); }
@@ -43,7 +46,9 @@ export function AuthProvider({ children }: Readonly<{ children: React.ReactNode 
     setToken(accessToken);
     if (profile) setUser({ ...profile, name: profile.full_name || profile.name });
     else {
-      const response = await fetch(`${API}/api/users/me`, { headers: { Authorization: `Bearer ${accessToken}` }, credentials: "include", cache: "no-store" });
+      const headers = new Headers({ Authorization: `Bearer ${accessToken}` });
+      if (LOCAL_DEMO) headers.set("X-Demo-Seed", "true");
+      const response = await fetch(`${API}/api/users/me`, { headers, credentials: "include", cache: "no-store" });
       if (!response.ok) throw new Error("Не удалось загрузить профиль.");
       const profile = await response.json() as UserProfile; setUser({ ...profile, name: profile.full_name || profile.name });
     }

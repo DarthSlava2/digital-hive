@@ -10,8 +10,15 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from sqlmodel import select
 
 from simulator.simulator import ApiError, ApiClient, ensure_demo_structure
+
+DEMO_PHOTOS = [
+    "https://images.unsplash.com/photo-1587049352851-8d4e89133924?w=1200&q=85",
+    "https://images.unsplash.com/photo-1473973266408-ed4e27abdd47?w=1200&q=85",
+    "https://images.unsplash.com/photo-1490750967868-88aa4486c946?w=1200&q=85",
+]
 
 
 class DemoClient(ApiClient):
@@ -47,15 +54,31 @@ class DemoClient(ApiClient):
 
 def seed_demo(client: DemoClient) -> dict[str, int]:
     hives = ensure_demo_structure(client)
+    if os.getenv("DIGITAL_HIVE_LOCAL_DEMO") == "1":
+        from sqlmodel import Session
+        from . import db
+        from .models import PesticideField
+        with Session(db.engine) as session:
+            field = session.exec(select(PesticideField).where(PesticideField.name == "Демо-обработка · поле 3")).first()
+            if not field:
+                field = PesticideField(name="Демо-обработка · поле 3", owner="Демо-агрохозяйство", chemical="Средство защиты растений (демо)", hazard_class=2, treated_at=datetime.now(timezone.utc) - timedelta(hours=4), safe_after=datetime.now(timezone.utc) + timedelta(days=2))
+            field.polygon = [[54.707, 56.231], [54.707, 56.238], [54.712, 56.238], [54.712, 56.231]]
+            session.add(field)
+            session.commit()
     apiaries = {item["name"]: item for item in client.get("/api/apiaries")}
     for name, region, lat, lon, address, description, honey_plants in (
-        ("Пасека Уфа", "Республика Башкортостан", 54.7388, 55.9721, "Уфа", "Демонстрационная городская пасека", ["липа", "гречиха", "разнотравье"]),
-        ("Пасека Иглинский район", "Республика Башкортостан", 54.8312, 56.4128, "Иглинский район", "Пасека среди липовых и разнотравных угодий", ["липа", "разнотравье"]),
+        ("Пасека Уфа", "Республика Башкортостан", 54.7388, 55.9721, "Полевой участок · Уфа (демо)", "Полевой демонстрационный участок среди медоносов", ["липа", "гречиха", "разнотравье"]),
+        ("Пасека Иглинский район", "Республика Башкортостан", 54.8312, 56.4128, "Иглинский район · поле (демо)", "Полевой участок у липовой рощи", ["липа", "разнотравье"]),
     ):
         if name not in apiaries:
             apiaries[name] = client.post("/api/apiaries", {
                 "name": name, "region": region, "lat": lat, "lon": lon,
                 "address": address, "description": description, "honey_plants": honey_plants,
+            })
+        elif name.startswith("Пасека "):
+            apiaries[name] = client.request("PATCH", f"/api/apiaries/{apiaries[name]['id']}", {
+                "region": region, "lat": lat, "lon": lon, "address": address,
+                "description": description, "honey_plants": honey_plants,
             })
     for index, hive in enumerate(hives):
         profile = client.get(f"/api/hives/{hive.id}/profile")
@@ -83,24 +106,31 @@ def seed_demo(client: DemoClient) -> dict[str, int]:
     apiaries = {item["name"]: item for item in client.get("/api/apiaries")}
     apiary_ids = [apiaries[f"Demo Apiary {number}"]["id"] for number in range(1, 4)]
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
-    reading_timestamp = datetime(2026, 11, 19, 12, tzinfo=timezone.utc)
+    reading_timestamp = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     readings = []
     for index, hive in enumerate(hives):
         timestamp = reading_timestamp - timedelta(minutes=15 * index)
-        readings.append({
-            "hive_id": hive.id, "ts": timestamp.isoformat().replace("+00:00", "Z"),
-            "temp_in": 38.2 if index == 0 else 34.7, "temp_out": 22.0,
-            "humidity": 61.0, "co2_ppm": 4500.0, "weight_kg": 48.0,
-            "sound_db": 72.0 if index == 1 else 47.0,
-            "sound_freq_hz": 450.0 if index == 1 else 240.0,
-            "tilt_deg": 1.2, "lid_open": False,
-        })
+        for hour in range(11, -1, -1):
+            sample_time = timestamp - timedelta(hours=hour)
+            wave = ((hour * 7 + index * 3) % 9) - 4
+            readings.append({
+                "hive_id": hive.id, "ts": sample_time.isoformat().replace("+00:00", "Z"),
+                "temp_in": round((38.2 if index == 0 else 33.8 + (index % 9) * 0.24) + wave * 0.14, 2),
+                "temp_out": round(18.0 + (index % 11) * 0.9 + wave * 0.4, 1),
+                "humidity": round(52.0 + (index % 8) * 2.1 + wave * 0.65, 1),
+                "co2_ppm": 3900.0 + (index % 10) * 175.0 + wave * 68.0,
+                "weight_kg": round(41.0 + (index % 13) * 0.83 + (11 - hour) * (0.025 + (index % 4) * 0.009), 2),
+                "sound_db": round((72.0 if index == 1 else 41.0 + (index % 8) * 1.3) + wave * 0.5, 1),
+                "sound_freq_hz": round((450.0 if index == 1 else 185.0 + (index % 12) * 13.0) + wave * 4.0, 1),
+                "tilt_deg": round(0.6 + (index % 7) * 0.42 + abs(wave) * 0.08, 2), "lid_open": False,
+            })
     existing_readings: set[tuple[int, str]] = set()
     for hive in hives:
-        stamp = next(item["ts"] for item in readings if item["hive_id"] == hive.id)
+        hive_readings = [item for item in readings if item["hive_id"] == hive.id]
+        start_stamp, end_stamp = hive_readings[0]["ts"], hive_readings[-1]["ts"]
         existing_readings.update(
             (int(item["hive_id"]), item["ts"].replace("+00:00", "Z"))
-            for item in client.get(f"/api/hives/{hive.id}/readings?from={stamp}&to={stamp}&bucket=raw")
+            for item in client.get(f"/api/hives/{hive.id}/readings?from={start_stamp}&to={end_stamp}&bucket=raw")
         )
     missing_readings = [item for item in readings if (item["hive_id"], item["ts"]) not in existing_readings]
     readings_result = client.post("/api/readings", {"readings": missing_readings}) if missing_readings else {"accepted": 0}
@@ -142,6 +172,7 @@ def seed_demo(client: DemoClient) -> dict[str, int]:
             for item in client.get(f"/api/rentals/listings?status={current_status}")
         ]
         found = next((item for item in listings if item["title"] == title), None)
+        created_listing_id = None
         if not found:
             listing = client.post("/api/rentals/listings", {
                 "apiary_id": hives[index].apiary_id, "hive_id": hives[index].id,
@@ -154,7 +185,15 @@ def seed_demo(client: DemoClient) -> dict[str, int]:
                 listing = client.request("POST", f"/api/rentals/listings/{listing['id']}/submit")
                 listing = client.request("POST", f"/api/rentals/listings/{listing['id']}/moderate", {"status": "approved"})
             found = listing
+            created_listing_id = listing["id"]
             created_listings += 1
+        photo_urls = {photo.get("url") for photo in found.get("photos", [])}
+        for photo_index, url in enumerate(DEMO_PHOTOS[:2]):
+            if url not in photo_urls:
+                client.post(f"/api/rentals/listings/{found['id']}/photos", {
+                    "url": url,
+                    "caption": "Полевой вид пасеки" if photo_index == 0 else "Медоносы рядом с пасекой",
+                })
         if status == "approved":
             listing_for_order = found
 
@@ -197,7 +236,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if args.dry_run:
-        print(json.dumps({"apiaries": 3, "hives": 45, "readings": 45, "tasks": 3, "journal_entries": 3, "rental_listings": 2, "orders": 1, "mercury_documents": 1}, ensure_ascii=False, indent=2))
+        print(json.dumps({"apiaries": 3, "hives": 45, "readings": 540, "tasks": 3, "journal_entries": 3, "rental_listings": 2, "orders": 1, "mercury_documents": 1}, ensure_ascii=False, indent=2))
         return 0
     try:
         print(json.dumps(seed_demo(DemoClient(args.url)), ensure_ascii=False))
