@@ -79,6 +79,54 @@ def test_password_login_requires_email_code(client, monkeypatch):
     assert result.status_code == 200 and result.json()["user"]["email"] == "bee@example.com"
 
 
+def test_legacy_account_can_set_password_after_email_verification(client, monkeypatch):
+    client.headers.pop("Authorization", None)
+    sent = []
+    monkeypatch.setattr("app.main.send_verification_code", lambda email, code: sent.append((email, code)))
+    with Session(db.engine) as session:
+        legacy = User(email="legacy@example.com", full_name="Legacy Keeper")
+        session.add(legacy)
+        session.commit()
+
+    requested = client.post("/api/auth/login", json={
+        "email": "legacy@example.com", "password": "HiveStrong!2026",
+    })
+    assert requested.status_code == 202
+    verified = client.post("/api/auth/login/verify", json={
+        "email": "legacy@example.com", "code": sent[0][1],
+    })
+    assert verified.status_code == 200
+    access_token = verified.json()["access_token"]
+    profile = client.get("/api/users/me", headers={"Authorization": f"Bearer {access_token}"})
+    assert profile.status_code == 200
+    assert profile.json()["email"] == "legacy@example.com"
+    with Session(db.engine) as session:
+        upgraded = session.exec(select(User).where(User.email == "legacy@example.com")).one()
+        assert upgraded.password_hash.startswith("scrypt$")
+
+
+def test_legacy_account_password_is_not_saved_before_email_verification(client, monkeypatch):
+    client.headers.pop("Authorization", None)
+    sent = []
+    monkeypatch.setattr("app.main.send_verification_code", lambda email, code: sent.append(code))
+    with Session(db.engine) as session:
+        session.add(User(email="pending@example.com", full_name="Pending Keeper"))
+        session.commit()
+
+    assert client.post("/api/auth/login", json={
+        "email": "pending@example.com", "password": "HiveStrong!2026",
+    }).status_code == 202
+    with Session(db.engine) as session:
+        user = session.exec(select(User).where(User.email == "pending@example.com")).one()
+        assert user.password_hash is None
+
+    verified = client.post("/api/auth/login/verify", json={"email": "pending@example.com", "code": sent[0]})
+    assert verified.status_code == 200
+    assert client.post("/api/auth/login", json={
+        "email": "pending@example.com", "password": "HiveStrong!2026",
+    }).status_code == 202
+
+
 def test_password_login_code_is_mandatory_even_on_trusted_device(client, monkeypatch):
     client.headers.pop("Authorization", None)
     sent = []

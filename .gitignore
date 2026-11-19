@@ -10,3 +10,8 @@ apps/web/tsconfig.tsbuildinfo
 .env*
 !.env.example
 !apps/web/.env.local
+
+apps/worker-web/next-env.d.ts
+apps/worker-web/tsconfig.tsbuildinfo
+apps/worker-web/.next/
+apps/worker-web/node_modules/

@@ -3,10 +3,12 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
+import { UserRound } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
 import { useApiaries } from "@/components/apiary-provider";
 
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+const WORKER_PORTAL = process.env.NEXT_PUBLIC_WORKER_PORTAL_URL || "http://localhost:3002";
 const LOCAL_DEMO = process.env.NODE_ENV === "development";
 const avatarUrl = (url: string) => url.startsWith("http") ? url : `${API}${url.startsWith("/") ? "" : "/"}${url}`;
 const navigation = [
@@ -18,7 +20,13 @@ const navigation = [
   { label: "Схема пасеки", href: "/apiary", icon: "⌗" },
   { label: "Внешние риски", href: "/risks", icon: "◇" },
   { label: "Объявления", href: "/rentals", icon: "⌂" },
-  { label: "Мои аренды", href: "/rentals#renter-cabinet", icon: "▣" },
+  { label: "Арендованная пасека", href: "/rented-apiaries", icon: "▣" },
+  { label: "Работники", href: "/workers", icon: "♙" },
+];
+const workerNavigation = [
+  { label: "Мой кабинет", href: WORKER_PORTAL, icon: "◉" },
+  { label: "Задачи", href: WORKER_PORTAL, icon: "▤" },
+  { label: "Схема пасеки", href: WORKER_PORTAL, icon: "⌗" },
 ];
 const services: { label: string; href: string }[] = [
   { label: "Твой улей", href: "/rentals" },
@@ -118,6 +126,11 @@ export function Sidebar() {
           <span className="brand-icon" aria-hidden="true">⌬</span>
           <span className="brand-name">Цифровой<span> улей</span></span>
         </Link>
+        {user ? <Link className={`sidebar-account-link${pathname === "/profile" ? " sidebar-account-link-active" : ""}`} href="/profile" aria-label="Мой профиль">
+          <span className="account-link-avatar">{user.avatar_url ? <img src={avatarUrl(user.avatar_url)} alt="" /> : <span className="account-avatar">{(user.name || user.email).slice(0, 1).toLocaleUpperCase("ru-RU")}</span>}</span>
+          <span className="sidebar-account-copy"><strong>Мой профиль</strong><span>{user.name || user.email}</span></span>
+          <UserRound className="sidebar-account-icon" size={17} aria-hidden="true" />
+        </Link> : <Link className="sidebar-account-link sidebar-account-login" href="/login"><span className="account-link-avatar"><UserRound size={18} aria-hidden="true" /></span><strong>Войти</strong></Link>}
         <button className="sidebar-utility" type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
           <span aria-hidden="true">♧</span> Уведомления <span className="unread-count">{alerts.filter((item) => !readIds.includes(item.id)).length + messageCount}</span>
         </button>
@@ -138,15 +151,15 @@ export function Sidebar() {
         <div className="nav-caption">ПАСЕКА</div>
         {user && <Link className={`nav-link${pathname.startsWith("/messages") ? " nav-link-active" : ""}`} href="/messages" aria-current={pathname.startsWith("/messages") ? "page" : undefined} title="Сообщения"><span className="nav-icon" aria-hidden="true">✉</span><span>Сообщения</span>{messageCount > 0 && <span className="unread-count">{messageCount}</span>}</Link>}
         <nav className="navigation" aria-label="Основная навигация">
-          {navigation.map((item) => {
+          {(user?.role === "worker" ? workerNavigation : navigation).map((item) => {
             const itemPath = item.href.split("#")[0];
             const active = pathname === itemPath || (itemPath !== "/" && pathname.startsWith(`${itemPath}/`));
             return <Link className={`nav-link${active ? " nav-link-active" : ""}`} href={item.href} key={item.href} aria-current={active ? "page" : undefined} title={item.label}><span className="nav-icon" aria-hidden="true">{item.icon}</span><span>{item.label}</span></Link>;
           })}
           {user?.role === "admin" && <Link className={`nav-link${pathname === "/admin" || pathname.startsWith("/admin/") ? " nav-link-active" : ""}`} href="/admin" aria-current={pathname === "/admin" ? "page" : undefined} title="Админ-панель"><span className="nav-icon" aria-hidden="true">⚙</span><span>Админ-панель</span>{adminCount > 0 && <span className="unread-count">{adminCount}</span>}</Link>}
         </nav>
+        {!user && <a className="worker-login-link" href={WORKER_PORTAL}>Вход работника</a>}
         <Link className="new-entry-button" href="/journal"><span aria-hidden="true">+</span> Новая запись</Link>
-        {user ? <Link className="account-link account-link-avatar" href="/profile" aria-label={`Профиль ${user.name || "пользователя"}`} title={user.name || "Профиль"}>{user.avatar_url ? <img src={avatarUrl(user.avatar_url)} alt="" /> : <span className="account-avatar">{(user.name || user.email).slice(0, 1).toLocaleUpperCase("ru-RU")}</span>}</Link> : <Link className="sidebar-login-button" href="/login">Войти</Link>}
         <div className="sidebar-footer"><span className="footer-dot" /><span>Платформа готова</span></div>
       </aside>
       <header className="service-header" aria-label="Сервисы">

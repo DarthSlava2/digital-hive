@@ -49,10 +49,10 @@ const periodOptions: { id: Period; label: string; hours: number; bucket: "hour" 
 ];
 
 const chartMetrics = [
-  { key: "temp_in", label: "Температура", unit: "°C", color: "#e65c35" },
-  { key: "humidity", label: "Влажность", unit: "%", color: "#3888a6" },
-  { key: "weight_kg", label: "Масса", unit: "кг", color: "#64874f" },
-  { key: "co2_ppm", label: "CO₂", unit: "ppm", color: "#ae7d24" },
+  { key: "temp_in", label: "Температура", unit: "°C", color: "#e8460a" },
+  { key: "humidity", label: "Влажность", unit: "%", color: "#f0783f" },
+  { key: "weight_kg", label: "Масса", unit: "кг", color: "#b93608" },
+  { key: "co2_ppm", label: "CO₂", unit: "ppm", color: "#ffad7a" },
 ] as const;
 
 function demoTrend(reading: Reading): HistoryPoint[] {

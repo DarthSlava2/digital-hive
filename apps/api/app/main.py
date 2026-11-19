@@ -30,7 +30,7 @@ from . import db
 from .db import get_session, init_db
 from .llm import LLMConfigurationError, LLMProviderError, answer_beekeeping_question, generate_advice, structure_voice_journal, _config, _request_json
 from .ai_assistant import OUT_OF_SCOPE_REPLY, assistant_prompt, build_apiary_context, check_rate_limit, clean_message, guard_message, is_apiary_topic, sanitize_output
-from .models import AiChatMessage, Alert, Apiary, ApiaryCreate, ApiaryUpdate, ApiaryPhoto, ApiaryPhotoCreate, ApiaryPhotoUpdate, Conversation, DirectMessage, Hive, HiveCreate, HiveDevice, HiveDeviceCreate, HiveMedia, HiveMediaCreate, HiveProfileUpdate, JournalEntry, JournalEntryCreate, PesticideField, Reading, ReadingIn, RentalEmailAccess, RentalEmailOrder, RentalListing, RentalListingPhoto, RentalReview, RentalReviewPhoto, UserNotification, UserReport, Task, TaskCreate, User, TrustedDevice, AuthOtpCode
+from .models import AiChatMessage, Alert, Apiary, ApiaryCreate, ApiaryUpdate, ApiaryPhoto, ApiaryPhotoCreate, ApiaryPhotoUpdate, ApiaryRental, BusinessEntry, Conversation, DirectMessage, Hive, HiveCreate, HiveDevice, HiveDeviceCreate, HiveMedia, HiveMediaCreate, HiveProfileUpdate, JournalEntry, JournalEntryCreate, PesticideField, Reading, ReadingIn, RentalEmailAccess, RentalEmailOrder, RentalListing, RentalListingPhoto, RentalReview, RentalReviewPhoto, UserNotification, UserReport, Task, TaskCreate, User, TrustedDevice, AuthOtpCode, Worker, WorkerRegistration, WorkShift, WorkerPayment
 from .rental_email import RentalEmailConfigurationError, digest, matches, new_code, new_token, send_verification_code
 from .weather import WeatherProviderError, get_weather
 from .voice import STTConfigurationError, STTProviderError, transcribe_audio
@@ -51,6 +51,8 @@ app.add_middleware(
         "http://127.0.0.1:3000",
         "http://localhost:3001",
         "http://127.0.0.1:3001",
+        "http://localhost:3002",
+        "http://127.0.0.1:3002",
     ],
     allow_credentials=True,
     allow_methods=["*"],
@@ -103,6 +105,15 @@ def _user_payload(user: User) -> dict:
     return {"id": user.id, "email": user.email, "name": user.full_name, "full_name": user.full_name, "bio": user.bio,
             "phone": user.phone, "telegram": user.telegram, "avatar_url": user.avatar_url,
             "role": user.role, "created_at": user.created_at}
+
+
+def _worker_account(s: Session, user: User) -> Worker | None:
+    return s.exec(select(Worker).where(Worker.account_user_id == user.id, Worker.active.is_(True))).first()
+
+
+def _worker_apiary_ids(s: Session, user: User) -> list[int]:
+    worker = _worker_account(s, user)
+    return [worker.apiary_id] if worker else []
 
 
 def current_user(
@@ -230,6 +241,88 @@ class RegistrationVerify(BaseModel):
 class ModeratorLogin(BaseModel):
     username: str = Field(min_length=1, max_length=80)
     password: str = Field(min_length=1, max_length=128)
+
+
+class WorkerLogin(BaseModel):
+    login: str = Field(min_length=3, max_length=80)
+    password: str = Field(min_length=8, max_length=128)
+
+
+class WorkerRegister(BaseModel):
+    full_name: str = Field(min_length=3, max_length=120)
+    login: str = Field(min_length=3, max_length=80, pattern=r"^[a-zA-Z0-9._-]+$")
+    password: str = Field(min_length=8, max_length=128)
+class WorkerConnect(BaseModel):
+    invite_code: str = Field(min_length=6, max_length=32)
+    apiary_id: int
+    position: str = Field(min_length=1, max_length=100)
+    salary_per_shift: float = Field(default=0, ge=0, le=1000000)
+
+
+class WorkerUpdate(BaseModel):
+    full_name: str = Field(min_length=3, max_length=120)
+    login: str = Field(min_length=3, max_length=80, pattern=r"^[a-zA-Z0-9._-]+$")
+    password: str | None = Field(default=None, min_length=8, max_length=128)
+    position: str = Field(min_length=1, max_length=100)
+    apiary_id: int
+    salary_per_shift: float = Field(default=0, ge=0, le=1000000)
+
+
+class WorkerTaskCreate(BaseModel):
+    worker_id: int
+    hive_id: int
+    title: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=2000)
+    due_at: datetime
+
+
+class WorkerTaskUpdate(BaseModel):
+    status: Literal["in_progress", "done"]
+    comment: str = Field(default="", max_length=2000)
+
+
+class ShiftCreate(BaseModel):
+    worker_id: int
+    apiary_id: int
+    started_at: datetime | None = None
+    amount: float = Field(default=0, ge=0, le=1000000)
+    note: str = Field(default="", max_length=1000)
+
+
+class ShiftUpdate(BaseModel):
+    status: Literal["closed", "paid"]
+    amount: float | None = Field(default=None, ge=0, le=1000000)
+
+
+class PaymentCreate(BaseModel):
+    shift_id: int
+    note: str = Field(default="", max_length=1000)
+
+
+class PaymentUpdate(BaseModel):
+    status: Literal["paid"]
+
+
+class BusinessEntryCreate(BaseModel):
+    apiary_id: int
+    kind: Literal["income", "expense", "honey"]
+    category: str = Field(min_length=1, max_length=100)
+    amount: float = Field(ge=0, le=100000000)
+    quantity_kg: float | None = Field(default=None, ge=0, le=1000000)
+    note: str = Field(default="", max_length=2000)
+    occurred_at: datetime
+
+
+class ApiaryRentalCreate(BaseModel):
+    apiary_id: int
+    title: str = Field(min_length=1, max_length=160)
+    provider: str = Field(default="", max_length=160)
+    address: str = Field(default="", max_length=300)
+    start_date: date
+    end_date: date
+    price_rub: float = Field(ge=0, le=100000000)
+    status: Literal["active", "planned", "finished"] = "active"
+    note: str = Field(default="", max_length=2000)
 
 
 class ConversationCreate(BaseModel):
@@ -532,9 +625,18 @@ def request_auth_otp(data: AuthOtpRequest, request: Request, s: Session = Sessio
 def password_login(data: PasswordLogin, request: Request, s: Session = SessionDep):
     email = _normalize_email(data.email)
     user = s.exec(select(User).where(User.email == email)).first()
-    if not user or user.is_blocked or not _password_matches(data.password, user.password_hash):
+    if not user or user.is_blocked:
         raise HTTPException(401, "invalid email or password")
-    _send_auth_code(email, "login", s)
+    if user.password_hash:
+        if not _password_matches(data.password, user.password_hash):
+            raise HTTPException(401, "invalid email or password")
+        _send_auth_code(email, "login", s)
+    else:
+        # Upgrade accounts created before password login. The new password is
+        # not saved until the owner proves access to the account email.
+        if _password_is_too_simple(data.password):
+            raise HTTPException(422, "password is too simple")
+        _send_auth_code(email, "login", s, password_hash=_password_hash(data.password))
     return JSONResponse({"requires_code": True}, status_code=202)
 
 
@@ -601,7 +703,10 @@ def verify_login(data: RegistrationVerify, request: Request, response: Response,
     user = s.exec(select(User).where(User.email == email)).first()
     if not user or user.is_blocked:
         raise HTTPException(403, "account is unavailable")
+    if otp.registration_password_hash:
+        user.password_hash = otp.registration_password_hash
     otp.used = True
+    s.add(user)
     s.add(otp)
     s.commit()
     return _issue_session(user, request, response, s)
@@ -647,6 +752,77 @@ def moderator_login(data: ModeratorLogin, request: Request, response: Response, 
     return {"access_token": token, "token_type": "bearer", "user": _user_payload(user)}
 
 
+@app.post("/api/auth/worker")
+def worker_login(data: WorkerLogin, request: Request, response: Response, s: Session = SessionDep):
+    login = data.login.strip().casefold()
+    worker = s.exec(select(Worker).where(Worker.login == login, Worker.active.is_(True))).first()
+    registration = s.exec(select(WorkerRegistration).where(WorkerRegistration.login == login, WorkerRegistration.active.is_(True))).first()
+    account_id = worker.account_user_id if worker else registration.account_user_id if registration else None
+    account = s.get(User, account_id) if account_id else None
+    if not account or account.is_blocked or not _password_matches(data.password, account.password_hash):
+        raise HTTPException(401, "invalid login or password")
+    result = _issue_session(account, request, response, s)
+    result["user"]["role"] = "worker"
+    result["invite_code"] = registration.invite_code if registration else None
+    result["connected"] = worker is not None
+    return result
+
+
+@app.post("/api/worker-portal/register", status_code=201)
+def worker_register(data: WorkerRegister, request: Request, response: Response, s: Session = SessionDep):
+    login = data.login.strip().casefold()
+    if _password_is_too_simple(data.password):
+        raise HTTPException(422, "password is too simple")
+    if s.exec(select(Worker).where(Worker.login == login)).first():
+        raise HTTPException(409, "login is already in use")
+    email = f"{login}@workers.digital-hive.local"
+    if s.exec(select(User).where(User.email == email)).first():
+        raise HTTPException(409, "login is already in use")
+    account = User(email=email, full_name=data.full_name.strip(), role="worker", password_hash=_password_hash(data.password))
+    s.add(account)
+    s.flush()
+    invite_code = secrets.token_hex(5).upper()
+    while s.exec(select(WorkerRegistration).where(WorkerRegistration.invite_code == invite_code)).first():
+        invite_code = secrets.token_hex(5).upper()
+    registration = WorkerRegistration(account_user_id=account.id, login=login, invite_code=invite_code)
+    s.add(registration)
+    s.commit()
+    s.refresh(registration)
+    session = _issue_session(account, request, response, s)
+    return {"registration_id": registration.id, "invite_code": invite_code, "full_name": account.full_name, **session}
+
+
+@app.get("/api/worker-portal/me")
+def worker_portal_me(user: User = Depends(require_active_user), s: Session = SessionDep):
+    worker = s.exec(select(Worker).where(Worker.account_user_id == user.id, Worker.active.is_(True))).first()
+    registration = s.exec(select(WorkerRegistration).where(WorkerRegistration.account_user_id == user.id, WorkerRegistration.active.is_(True))).first()
+    if not worker and not registration:
+        raise HTTPException(403, "worker account required")
+    return {"worker_id": worker.id if worker else None, "full_name": user.full_name, "invite_code": registration.invite_code if registration else None,
+            "connected": worker is not None, "position": worker.position if worker else None,
+            "apiary_name": s.get(Apiary, worker.apiary_id).name if worker and s.get(Apiary, worker.apiary_id) else None}
+
+
+@app.post("/api/worker-portal/connect")
+def connect_worker(data: WorkerConnect, user: User = Depends(require_active_user), s: Session = SessionDep):
+    if _worker_account(s, user):
+        raise HTTPException(403, "owner account required")
+    _owned_apiary(data.apiary_id, s, user)
+    registration = s.exec(select(WorkerRegistration).where(WorkerRegistration.invite_code == data.invite_code.strip().upper(), WorkerRegistration.active.is_(True), WorkerRegistration.connected_worker_id.is_(None))).first()
+    if not registration:
+        raise HTTPException(404, "invite code is invalid or already used")
+    worker = Worker(owner_id=user.id, account_user_id=registration.account_user_id, apiary_id=data.apiary_id, login=registration.login,
+                    position=data.position.strip(), salary_per_shift=data.salary_per_shift)
+    s.add(worker)
+    s.flush()
+    registration.connected_worker_id = worker.id
+    registration.active = False
+    s.add(registration)
+    s.commit()
+    s.refresh(worker)
+    return _worker_payload(worker, s)
+
+
 @app.post("/api/auth/verify-code")
 @app.post("/api/auth/otp/verify", include_in_schema=False)
 def verify_auth_otp(data: AuthOtpVerify, request: Request, response: Response, x_device_token: str | None = Header(None), x_device_id: str | None = Header(None), s: Session = SessionDep):
@@ -659,8 +835,14 @@ def auth_me(request: Request, user: User = Depends(require_active_user)):
 
 
 @app.get("/api/users/me")
-def users_me(request: Request, user: User = Depends(require_active_user)):
-    return {**_user_payload(user), **({"access_token": request.state.auth_session_token} if hasattr(request.state, "auth_session_token") else {})}
+def users_me(request: Request, user: User = Depends(require_active_user), s: Session = SessionDep):
+    payload = _user_payload(user)
+    worker = _worker_account(s, user)
+    if worker:
+        payload["role"] = "worker"
+        payload["worker_id"] = worker.id
+        payload["apiary_id"] = worker.apiary_id
+    return {**payload, **({"access_token": request.state.auth_session_token} if hasattr(request.state, "auth_session_token") else {})}
 
 
 @app.get("/api/users/{user_id}")
@@ -1516,6 +1698,10 @@ def _ensure_local_demo_pesticide(apiary: Apiary, s: Session) -> None:
 
 @app.get("/api/apiaries", response_model=list[Apiary])
 def list_apiaries(user: User = Depends(require_active_user), s: Session = SessionDep):
+    worker = _worker_account(s, user)
+    if worker:
+        apiary = s.get(Apiary, worker.apiary_id)
+        return [apiary] if apiary else []
     return _visible_apiaries(s, user)
 
 
@@ -1576,7 +1762,8 @@ def create_apiary(data: ApiaryCreate, user: User = Depends(require_active_user),
 
 @app.get("/api/apiaries/{apiary_id}")
 def get_apiary(apiary_id: int, user: User = Depends(require_active_user), s: Session = SessionDep):
-    apiary = _owned_apiary(apiary_id, s, user)
+    worker = _worker_account(s, user)
+    apiary = s.get(Apiary, apiary_id) if worker and worker.apiary_id == apiary_id else _owned_apiary(apiary_id, s, user)
     hives = s.exec(select(Hive).where(Hive.apiary_id == apiary_id).order_by(Hive.number)).all()
     photos = s.exec(select(ApiaryPhoto).where(ApiaryPhoto.apiary_id == apiary_id).order_by(ApiaryPhoto.created_at.desc(), ApiaryPhoto.id.desc())).all()
     happiness = []
@@ -1652,7 +1839,12 @@ def delete_apiary_photo(apiary_id: int, photo_id: int, user: User = Depends(requ
 
 @app.get("/api/apiaries/{apiary_id}/hives", response_model=list[Hive])
 def list_hives(apiary_id: int, user: User = Depends(require_active_user), s: Session = SessionDep):
-    _owned_apiary(apiary_id, s, user)
+    worker = _worker_account(s, user)
+    if worker:
+        if worker.apiary_id != apiary_id:
+            raise HTTPException(404, "apiary not found")
+    else:
+        _owned_apiary(apiary_id, s, user)
     return s.exec(select(Hive).where(Hive.apiary_id == apiary_id).order_by(Hive.number)).all()
 
 
@@ -2046,9 +2238,15 @@ def ingest_readings(batch: ReadingBatch, s: Session = SessionDep):
 def list_alerts(
     hive_id: Optional[int] = None,
     resolved: Optional[bool] = None,
-    s: Session = SessionDep,
+    user: User = Depends(require_active_user), s: Session = SessionDep,
 ):
     query = select(Alert)
+    worker = _worker_account(s, user)
+    owned_hives = select(Hive.id).join(Apiary, Hive.apiary_id == Apiary.id).where(Apiary.owner_id == user.id)
+    if worker:
+        query = query.where(Alert.hive_id.in_(select(Hive.id).where(Hive.apiary_id == worker.apiary_id)))
+    else:
+        query = query.where(Alert.hive_id.in_(owned_hives))
     if hive_id is not None:
         query = query.where(Alert.hive_id == hive_id)
     if resolved is not None:
@@ -2057,9 +2255,9 @@ def list_alerts(
 
 
 @app.post("/api/alerts/{alert_id}/resolve", response_model=Alert)
-def resolve_alert(alert_id: int, s: Session = SessionDep):
+def resolve_alert(alert_id: int, user: User = Depends(require_active_user), s: Session = SessionDep):
     alert = s.get(Alert, alert_id)
-    if not alert:
+    if not alert or not s.exec(select(Hive.id).join(Apiary, Hive.apiary_id == Apiary.id).where(Hive.id == alert.hive_id, Apiary.owner_id == user.id)).first():
         raise HTTPException(404, "alert not found")
     alert.resolved = True
     s.add(alert)
@@ -2069,9 +2267,9 @@ def resolve_alert(alert_id: int, s: Session = SessionDep):
 
 
 @app.post("/api/alerts/{alert_id}/advice", response_model=Alert)
-def advise_alert(alert_id: int, s: Session = SessionDep):
+def advise_alert(alert_id: int, user: User = Depends(require_active_user), s: Session = SessionDep):
     alert = s.get(Alert, alert_id)
-    if not alert:
+    if not alert or not s.exec(select(Hive.id).join(Apiary, Hive.apiary_id == Apiary.id).where(Hive.id == alert.hive_id, Apiary.owner_id == user.id)).first():
         raise HTTPException(404, "alert not found")
     try:
         alert.advice = generate_advice(alert)
@@ -2115,9 +2313,15 @@ def list_tasks(
     hive_id: Optional[int] = None,
     from_: Optional[datetime] = Query(None, alias="from"),
     to: Optional[datetime] = None,
-    s: Session = SessionDep,
+    user: User = Depends(require_active_user), s: Session = SessionDep,
 ):
     query = select(Task)
+    worker = _worker_account(s, user)
+    if worker:
+        query = query.where(Task.worker_id == worker.id)
+    else:
+        owned_hives = select(Hive.id).join(Apiary, Hive.apiary_id == Apiary.id).where(Apiary.owner_id == user.id)
+        query = query.where(Task.hive_id.in_(owned_hives))
     if hive_id is not None:
         query = query.where(Task.hive_id == hive_id)
     if from_ is not None:
@@ -2148,6 +2352,287 @@ def complete_task(task_id: int, s: Session = SessionDep):
     s.commit()
     s.refresh(task)
     return task
+
+
+def _worker_payload(worker: Worker, s: Session) -> dict:
+    account = s.get(User, worker.account_user_id)
+    apiary = s.get(Apiary, worker.apiary_id) if worker.apiary_id else None
+    return {**worker.model_dump(), "full_name": account.full_name if account else "", "apiary_name": apiary.name if apiary else ""}
+
+
+@app.get("/api/workers")
+def list_workers(user: User = Depends(require_active_user), s: Session = SessionDep):
+    if _worker_account(s, user):
+        raise HTTPException(403, "owner account required")
+    return [_worker_payload(item, s) for item in s.exec(select(Worker).where(Worker.owner_id == user.id, Worker.active.is_(True)).order_by(Worker.created_at.desc())).all()]
+
+
+@app.post("/api/workers/connect")
+def connect_worker_short(data: WorkerConnect, user: User = Depends(require_active_user), s: Session = SessionDep):
+    return connect_worker(data, user, s)
+
+
+@app.patch("/api/workers/{worker_id}")
+def update_worker(worker_id: int, data: WorkerUpdate, user: User = Depends(require_active_user), s: Session = SessionDep):
+    worker = s.get(Worker, worker_id)
+    if not worker or worker.owner_id != user.id:
+        raise HTTPException(404, "worker not found")
+    _owned_apiary(data.apiary_id, s, user)
+    login = data.login.strip().casefold()
+    duplicate = s.exec(select(Worker).where(Worker.login == login, Worker.id != worker_id)).first()
+    if duplicate:
+        raise HTTPException(409, "login is already in use")
+    account = s.get(User, worker.account_user_id)
+    if not account:
+        raise HTTPException(404, "worker account not found")
+    account.full_name = data.full_name.strip()
+    if data.password:
+        if _password_is_too_simple(data.password):
+            raise HTTPException(422, "password is too simple")
+        account.password_hash = _password_hash(data.password)
+    worker.login = login
+    worker.position = data.position.strip()
+    worker.apiary_id = data.apiary_id
+    worker.salary_per_shift = data.salary_per_shift
+    s.add(account)
+    s.add(worker)
+    s.commit()
+    s.refresh(worker)
+    return _worker_payload(worker, s)
+
+
+@app.delete("/api/workers/{worker_id}", status_code=204)
+def deactivate_worker(worker_id: int, user: User = Depends(require_active_user), s: Session = SessionDep):
+    worker = s.get(Worker, worker_id)
+    if not worker or worker.owner_id != user.id:
+        raise HTTPException(404, "worker not found")
+    worker.active = False
+    account = s.get(User, worker.account_user_id)
+    if account:
+        account.is_blocked = True
+        account.block_reason = "Учётная запись деактивирована владельцем пасеки"
+        s.add(account)
+    s.add(worker)
+    s.commit()
+
+
+@app.post("/api/workers/tasks", status_code=201)
+def assign_worker_task(data: WorkerTaskCreate, user: User = Depends(require_active_user), s: Session = SessionDep):
+    if _worker_account(s, user):
+        raise HTTPException(403, "owner account required")
+    worker = s.get(Worker, data.worker_id)
+    hive = s.get(Hive, data.hive_id)
+    if not worker or worker.owner_id != user.id or not worker.active or not hive or hive.apiary_id != worker.apiary_id:
+        raise HTTPException(404, "worker or hive not found")
+    task = Task(hive_id=hive.id, worker_id=worker.id, assignee=worker.login, title=data.title.strip(),
+                description=data.description.strip(), due_at=_utc(data.due_at))
+    s.add(task)
+    s.commit()
+    s.refresh(task)
+    return task
+
+
+@app.patch("/api/workers/tasks/{task_id}")
+def update_worker_task(task_id: int, data: WorkerTaskUpdate, user: User = Depends(require_active_user), s: Session = SessionDep):
+    task = s.get(Task, task_id)
+    worker = _worker_account(s, user)
+    if not task:
+        raise HTTPException(404, "task not found")
+    if worker:
+        if task.worker_id != worker.id:
+            raise HTTPException(404, "task not found")
+    else:
+        assigned = s.get(Worker, task.worker_id) if task.worker_id else None
+        if not assigned or assigned.owner_id != user.id:
+            raise HTTPException(404, "task not found")
+    task.status = data.status
+    task.done = data.status == "done"
+    task.completion_note = data.comment.strip()
+    task.completed_at = datetime.now(timezone.utc) if task.done else None
+    s.add(task)
+    s.commit()
+    s.refresh(task)
+    return task
+
+
+@app.get("/api/worker/dashboard")
+def worker_dashboard(user: User = Depends(require_active_user), s: Session = SessionDep):
+    worker = _worker_account(s, user)
+    if not worker:
+        raise HTTPException(403, "worker account required")
+    apiary = s.get(Apiary, worker.apiary_id)
+    hives = s.exec(select(Hive).where(Hive.apiary_id == worker.apiary_id).order_by(Hive.number)).all()
+    hive_ids = [hive.id for hive in hives]
+    tasks = s.exec(select(Task).where(Task.worker_id == worker.id).order_by(Task.due_at, Task.id)).all()
+    readings = []
+    alerts = []
+    for hive in hives:
+        latest = s.exec(select(Reading).where(Reading.hive_id == hive.id).order_by(Reading.ts.desc(), Reading.id.desc())).first()
+        if latest:
+            readings.append({"hive_id": hive.id, "number": hive.number, **latest.model_dump(exclude={"id", "hive_id"})})
+    if hive_ids:
+        alerts = s.exec(select(Alert).where(Alert.hive_id.in_(hive_ids), Alert.resolved.is_(False)).order_by(Alert.ts.desc()).limit(30)).all()
+    shifts = s.exec(select(WorkShift).where(WorkShift.worker_id == worker.id).order_by(WorkShift.worked_at.desc()).limit(30)).all()
+    payments = s.exec(select(WorkerPayment).where(WorkerPayment.worker_id == worker.id).order_by(WorkerPayment.created_at.desc()).limit(30)).all()
+    return {"worker": _worker_payload(worker, s), "apiary": apiary.model_dump() if apiary else None,
+            "hives": [item.model_dump() for item in hives], "readings": readings,
+            "alerts": [item.model_dump() for item in alerts], "tasks": [item.model_dump() for item in tasks],
+            "shifts": [item.model_dump() for item in shifts], "payments": [item.model_dump() for item in payments]}
+
+
+@app.get("/api/business/entries")
+def list_business_entries(apiary_id: int, from_: datetime = Query(alias="from"), to: datetime = Query(),
+                          user: User = Depends(require_active_user), s: Session = SessionDep):
+    _owned_apiary(apiary_id, s, user)
+    return s.exec(select(BusinessEntry).where(BusinessEntry.owner_id == user.id, BusinessEntry.apiary_id == apiary_id,
+                         BusinessEntry.occurred_at >= _utc(from_), BusinessEntry.occurred_at <= _utc(to))
+                  .order_by(BusinessEntry.occurred_at)).all()
+
+
+@app.post("/api/business/entries", status_code=201)
+def create_business_entry(data: BusinessEntryCreate, user: User = Depends(require_active_user), s: Session = SessionDep):
+    _owned_apiary(data.apiary_id, s, user)
+    values = data.model_dump()
+    values["occurred_at"] = _utc(data.occurred_at)
+    item = BusinessEntry(owner_id=user.id, **values)
+    s.add(item)
+    s.commit()
+    s.refresh(item)
+    return item
+
+
+@app.get("/api/business/summary")
+def business_summary(apiary_id: int, from_: datetime = Query(alias="from"), to: datetime = Query(),
+                     user: User = Depends(require_active_user), s: Session = SessionDep):
+    apiary = _owned_apiary(apiary_id, s, user)
+    entries = list_business_entries(apiary_id, from_, to, user, s)
+    shifts = s.exec(select(WorkShift).where(WorkShift.apiary_id == apiary_id,
+                       WorkShift.worked_at >= _utc(from_), WorkShift.worked_at <= _utc(to))).all()
+    revenue = sum(item.amount for item in entries if item.kind == "income")
+    expense = sum(item.amount for item in entries if item.kind == "expense")
+    honey_kg = sum(item.quantity_kg or 0 for item in entries if item.kind == "honey")
+    hives = s.exec(select(Hive).where(Hive.apiary_id == apiary_id)).all()
+    estimated_honey = 0.0
+    for hive in hives:
+        points = s.exec(select(Reading).where(Reading.hive_id == hive.id, Reading.ts >= _utc(from_), Reading.ts <= _utc(to)).order_by(Reading.ts)).all()
+        for previous, current in zip(points, points[1:]):
+            delta = current.weight_kg - previous.weight_kg
+            if delta > 0:
+                estimated_honey += delta
+    payroll = sum(item.amount for item in shifts if item.status in {"closed", "paid"})
+    return {"apiary_id": apiary.id, "apiary_name": apiary.name,
+            "income_rub": round(revenue, 2), "expense_rub": round(expense, 2),
+            "payroll_rub": round(payroll, 2), "profit_rub": round(revenue - expense - payroll, 2),
+            "honey_kg": round(honey_kg, 2), "estimated_honey_kg": round(estimated_honey, 2),
+            "entries": [item.model_dump() for item in entries], "shifts": [item.model_dump() for item in shifts]}
+
+
+@app.get("/api/work-shifts")
+def list_work_shifts(apiary_id: int, user: User = Depends(require_active_user), s: Session = SessionDep):
+    _owned_apiary(apiary_id, s, user)
+    return s.exec(select(WorkShift).where(WorkShift.apiary_id == apiary_id).order_by(WorkShift.worked_at.desc())).all()
+
+
+@app.post("/api/work-shifts", status_code=201)
+def create_work_shift(data: ShiftCreate, user: User = Depends(require_active_user), s: Session = SessionDep):
+    if _worker_account(s, user):
+        raise HTTPException(403, "owner account required")
+    _owned_apiary(data.apiary_id, s, user)
+    worker = s.get(Worker, data.worker_id)
+    if not worker or worker.owner_id != user.id or worker.apiary_id != data.apiary_id:
+        raise HTTPException(404, "worker not found")
+    if s.exec(select(WorkShift).where(WorkShift.worker_id == worker.id, WorkShift.status == "open")).first():
+        raise HTTPException(409, "worker already has an open shift")
+    started_at = data.started_at or datetime.now(timezone.utc)
+    item = WorkShift(worker_id=data.worker_id, apiary_id=data.apiary_id, worked_at=_utc(started_at), amount=data.amount, note=data.note)
+    s.add(item)
+    s.commit()
+    s.refresh(item)
+    return item
+
+
+@app.patch("/api/work-shifts/{shift_id}")
+def update_work_shift(shift_id: int, data: ShiftUpdate, user: User = Depends(require_active_user), s: Session = SessionDep):
+    item = s.get(WorkShift, shift_id)
+    worker = s.get(Worker, item.worker_id) if item else None
+    if not item or not worker or worker.owner_id != user.id:
+        raise HTTPException(404, "shift not found")
+    if data.status == "closed":
+        if item.status != "open":
+            raise HTTPException(409, "shift is already closed")
+        item.status = "closed"
+        item.ended_at = datetime.now(timezone.utc)
+        if data.amount is not None:
+            item.amount = data.amount
+    else:
+        if item.status != "closed":
+            raise HTTPException(409, "close the shift before marking it paid")
+        item.status = "paid"
+    s.add(item)
+    s.commit()
+    s.refresh(item)
+    return item
+
+
+@app.get("/api/worker-payments")
+def list_worker_payments(apiary_id: int, user: User = Depends(require_active_user), s: Session = SessionDep):
+    _owned_apiary(apiary_id, s, user)
+    worker_ids = select(Worker.id).where(Worker.owner_id == user.id, Worker.apiary_id == apiary_id)
+    return s.exec(select(WorkerPayment).where(WorkerPayment.worker_id.in_(worker_ids)).order_by(WorkerPayment.created_at.desc())).all()
+
+
+@app.post("/api/worker-payments", status_code=201)
+def create_worker_payment(data: PaymentCreate, user: User = Depends(require_active_user), s: Session = SessionDep):
+    if _worker_account(s, user):
+        raise HTTPException(403, "owner account required")
+    shift = s.get(WorkShift, data.shift_id)
+    worker = s.get(Worker, shift.worker_id) if shift else None
+    if not shift or not worker or worker.owner_id != user.id or not worker.active:
+        raise HTTPException(404, "shift not found")
+    if shift.status != "closed":
+        raise HTTPException(409, "shift must be closed before creating a payout")
+    if s.exec(select(WorkerPayment).where(WorkerPayment.shift_id == shift.id)).first():
+        raise HTTPException(409, "a payout already exists for this shift")
+    item = WorkerPayment(worker_id=worker.id, shift_id=shift.id, amount=shift.amount, note=data.note.strip())
+    s.add(item)
+    s.commit()
+    s.refresh(item)
+    return item
+
+
+@app.patch("/api/worker-payments/{payment_id}")
+def mark_worker_payment_paid(payment_id: int, data: PaymentUpdate, user: User = Depends(require_active_user), s: Session = SessionDep):
+    item = s.get(WorkerPayment, payment_id)
+    worker = s.get(Worker, item.worker_id) if item else None
+    if not item or not worker or worker.owner_id != user.id:
+        raise HTTPException(404, "payment not found")
+    item.status = data.status
+    item.paid_at = datetime.now(timezone.utc)
+    shift = s.get(WorkShift, item.shift_id)
+    if shift:
+        shift.status = "paid"
+        s.add(shift)
+    s.add(item)
+    s.commit()
+    s.refresh(item)
+    return item
+
+
+@app.get("/api/apiary-rentals")
+def list_apiary_rentals(user: User = Depends(require_active_user), s: Session = SessionDep):
+    return s.exec(select(ApiaryRental).where(ApiaryRental.owner_id == user.id).order_by(ApiaryRental.start_date.desc())).all()
+
+
+@app.post("/api/apiary-rentals", status_code=201)
+def create_apiary_rental(data: ApiaryRentalCreate, user: User = Depends(require_active_user), s: Session = SessionDep):
+    _owned_apiary(data.apiary_id, s, user)
+    if data.end_date < data.start_date:
+        raise HTTPException(422, "end_date must not precede start_date")
+    item = ApiaryRental(owner_id=user.id, **data.model_dump())
+    s.add(item)
+    s.commit()
+    s.refresh(item)
+    return item
 
 
 @app.get("/api/journal", response_model=list[JournalEntry])
@@ -2249,9 +2734,13 @@ def hive_readings(
     from_: Optional[datetime] = Query(None, alias="from"),
     to: Optional[datetime] = None,
     bucket: Literal["raw", "hour", "day"] = "raw",
-    s: Session = SessionDep,
+    user: User = Depends(require_active_user), s: Session = SessionDep,
 ):
-    get_hive(hive_id, s)
+    hive = get_hive(hive_id, s)
+    worker = _worker_account(s, user)
+    apiary = s.get(Apiary, hive.apiary_id)
+    if (worker and worker.apiary_id != hive.apiary_id) or (not worker and (not apiary or apiary.owner_id != user.id)):
+        raise HTTPException(404, "hive not found")
     q = select(Reading).where(Reading.hive_id == hive_id)
     if from_:
         q = q.where(Reading.ts >= _utc(from_))

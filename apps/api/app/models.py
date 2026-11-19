@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Literal, Optional
 
 from sqlalchemy import JSON, Column, Enum as SAEnum
@@ -223,6 +223,11 @@ class Task(SQLModel, table=True):
     remind_at: Optional[datetime] = None
     assignee: Optional[str] = None
     done: bool = False
+    worker_id: Optional[int] = Field(default=None, foreign_key="worker.id", index=True)
+    description: str = ""
+    status: str = "new"
+    completed_at: Optional[datetime] = None
+    completion_note: str = ""
 
 
 class TaskCreate(SQLModel):
@@ -353,6 +358,79 @@ class RentalEmailOrder(SQLModel, table=True):
     verification_expires_at: Optional[datetime] = None
     access_token_hash: Optional[str] = None
     access_expires_at: Optional[datetime] = None
+
+
+class Worker(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    owner_id: int = Field(foreign_key="user.id", index=True)
+    account_user_id: int = Field(foreign_key="user.id", unique=True, index=True)
+    apiary_id: int = Field(foreign_key="apiary.id", index=True)
+    login: str = Field(index=True, unique=True)
+    position: str
+    salary_per_shift: float = 0
+    active: bool = True
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class WorkerRegistration(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    account_user_id: int = Field(foreign_key="user.id", unique=True, index=True)
+    login: str = Field(index=True, unique=True)
+    invite_code: str = Field(index=True, unique=True)
+    connected_worker_id: Optional[int] = Field(default=None, foreign_key="worker.id", unique=True)
+    active: bool = True
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class WorkShift(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    worker_id: int = Field(foreign_key="worker.id", index=True)
+    apiary_id: int = Field(foreign_key="apiary.id", index=True)
+    worked_at: datetime = Field(default_factory=utcnow, index=True)
+    ended_at: Optional[datetime] = None
+    amount: float = 0
+    status: str = "open"  # open | closed | paid
+    note: str = ""
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class WorkerPayment(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    worker_id: int = Field(foreign_key="worker.id", index=True)
+    shift_id: int = Field(foreign_key="workshift.id", unique=True, index=True)
+    amount: float
+    status: str = "created"  # created | paid
+    note: str = ""
+    created_at: datetime = Field(default_factory=utcnow)
+    paid_at: Optional[datetime] = None
+
+
+class BusinessEntry(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    owner_id: int = Field(foreign_key="user.id", index=True)
+    apiary_id: int = Field(foreign_key="apiary.id", index=True)
+    kind: str  # income | expense | honey
+    category: str
+    amount: float
+    quantity_kg: Optional[float] = None
+    note: str = ""
+    occurred_at: datetime = Field(default_factory=utcnow, index=True)
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class ApiaryRental(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    owner_id: int = Field(foreign_key="user.id", index=True)
+    apiary_id: int = Field(foreign_key="apiary.id", index=True)
+    title: str
+    provider: str = ""
+    address: str = ""
+    start_date: date
+    end_date: date
+    price_rub: float = 0
+    status: str = "active"  # active | planned | finished
+    note: str = ""
+    created_at: datetime = Field(default_factory=utcnow)
 
 
 class RentalEmailAccess(SQLModel, table=True):

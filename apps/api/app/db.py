@@ -72,6 +72,32 @@ def init_db() -> None:
             if listing_columns and "created_at" not in listing_columns:
                 connection.exec_driver_sql('UPDATE "rentallisting" SET "created_at" = CURRENT_TIMESTAMP WHERE "created_at" IS NULL')
 
+            task_columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info('task')")}
+            for name, declaration in {
+                "worker_id": 'INTEGER REFERENCES "worker" (id)', "description": "VARCHAR NOT NULL DEFAULT ''",
+                "status": "VARCHAR NOT NULL DEFAULT 'new'", "completed_at": "DATETIME",
+                "completion_note": "VARCHAR NOT NULL DEFAULT ''",
+            }.items():
+                if task_columns and name not in task_columns:
+                    connection.exec_driver_sql(f'ALTER TABLE "task" ADD COLUMN "{name}" {declaration}')
+
+            worker_columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info('worker')")}
+            for name, declaration in {
+                "owner_id": 'INTEGER REFERENCES "user" (id)', "apiary_id": 'INTEGER REFERENCES "apiary" (id)',
+                "position": "VARCHAR NOT NULL DEFAULT ''", "invite_code": "VARCHAR",
+                "salary_per_shift": "FLOAT NOT NULL DEFAULT 0", "active": "BOOLEAN NOT NULL DEFAULT 1",
+                "created_at": "DATETIME",
+            }.items():
+                if worker_columns and name not in worker_columns:
+                    connection.exec_driver_sql(f'ALTER TABLE "worker" ADD COLUMN "{name}" {declaration}')
+            shift_columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info('workshift')")}
+            for name, declaration in {
+                "worked_at": "DATETIME", "ended_at": "DATETIME", "amount": "FLOAT NOT NULL DEFAULT 0",
+                "status": "VARCHAR NOT NULL DEFAULT 'open'", "note": "VARCHAR NOT NULL DEFAULT ''",
+            }.items():
+                if shift_columns and name not in shift_columns:
+                    connection.exec_driver_sql(f'ALTER TABLE "workshift" ADD COLUMN "{name}" {declaration}')
+
     with Session(engine) as session:
         for email, name, role in (
             ("user@digital-hive.local", "Пользователь", "user"),

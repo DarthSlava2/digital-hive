@@ -28,10 +28,10 @@ export default function PesticideMap({ coordinates, fields, apiaryName }: Props)
   return <div className="pesticide-map-shell">
     <MapContainer center={center} zoom={14} scrollWheelZoom className="pesticide-map" aria-label={`Карта пасеки ${apiaryName} и участков обработок`}>
       <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
-      <Circle center={center} radius={3000} pathOptions={{ color: "#c34b2c", fillColor: "#ed8e50", fillOpacity: 0.08, dashArray: "7 7", weight: 2 }}><Tooltip>Зона контроля обработок: 3 км</Tooltip></Circle>
-      <Rectangle bounds={apiaryBounds} pathOptions={{ color: "#3d7355", fillColor: "#78aa68", fillOpacity: 0.45, weight: 2 }}><Tooltip permanent direction="top">Поле пасеки · {apiaryName}</Tooltip></Rectangle>
+      <Circle center={center} radius={3000} pathOptions={{ color: "#c74612", fillColor: "#f0783f", fillOpacity: 0.08, dashArray: "7 7", weight: 2 }}><Tooltip>Зона контроля обработок: 3 км</Tooltip></Circle>
+      <Rectangle bounds={apiaryBounds} pathOptions={{ color: "#b93608", fillColor: "#ffad7a", fillOpacity: 0.45, weight: 2 }}><Tooltip permanent direction="top">Поле пасеки · {apiaryName}</Tooltip></Rectangle>
       <Marker position={center} icon={apiaryIcon} title={`Пасека ${apiaryName}`}><Tooltip>Пасека в поле</Tooltip></Marker>
-      {nearbyFields.map((field) => <Polygon key={field.id} positions={field.polygon.map((point) => [point[0], point[1]])} pathOptions={{ color: field.is_active ? "#a92f24" : "#8a6a23", fillColor: field.is_active ? "#e0523b" : "#e5b849", fillOpacity: field.is_active ? 0.52 : 0.3, weight: 2 }}><Tooltip sticky><strong>{field.is_active ? "Обработка: срок ожидания не истёк" : "Обработанный участок"}</strong><br />{field.name}</Tooltip></Polygon>)}
+      {nearbyFields.map((field) => <Polygon key={field.id} positions={field.polygon.map((point) => [point[0], point[1]])} pathOptions={{ color: field.is_active ? "#a72e08" : "#df5b21", fillColor: field.is_active ? "#e8460a" : "#ffad7a", fillOpacity: field.is_active ? 0.52 : 0.3, weight: 2 }}><Tooltip sticky><strong>{field.is_active ? "Обработка: срок ожидания не истёк" : "Обработанный участок"}</strong><br />{field.name}</Tooltip></Polygon>)}
       <AddFieldMarker active={adding} onAdd={(point) => { setMarkers((existing) => [...existing, point]); setAdding(false); }} />
       {markers.map((point, index) => <Marker key={`${point[0]}-${point[1]}-${index}`} position={point} icon={fieldIcon} title="Новая метка" />)}
     </MapContainer>

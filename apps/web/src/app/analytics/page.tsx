@@ -1,10 +1,59 @@
-import { Suspense } from "react";
-import { TelemetryPage } from "@/components/telemetry/telemetry-page";
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { BarChart3, Plus, TrendingUp } from "lucide-react";
+import { useAuth } from "@/components/auth-provider";
+
+type Apiary = { id: number; name: string; region: string };
+type Summary = { income_rub: number; expense_rub: number; payroll_rub: number; profit_rub: number; honey_kg: number; estimated_honey_kg: number; entries: Entry[] };
+type Entry = { id: number; kind: "income" | "expense" | "honey"; category: string; amount: number; quantity_kg?: number | null; note: string; occurred_at: string };
+const money = (value: number) => new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 }).format(value);
+const today = new Date().toISOString().slice(0, 10);
+const monthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().slice(0, 10);
 
 export default function AnalyticsPage() {
-  return (
-    <Suspense fallback={<p className="analytics-message">Загружаем аналитику...</p>}>
-      <TelemetryPage mode="analytics" />
-    </Suspense>
-  );
+  const { user, request } = useAuth();
+  const [apiaries, setApiaries] = useState<Apiary[]>([]), [apiaryId, setApiaryId] = useState("");
+  const [from, setFrom] = useState(monthStart), [to, setTo] = useState(today), [summary, setSummary] = useState<Summary | null>(null);
+  const [periodPreset, setPeriodPreset] = useState<"day" | "week" | "month" | "season" | "custom">("month");
+  const [notice, setNotice] = useState(""), [showForm, setShowForm] = useState(false), [saving, setSaving] = useState(false);
+  const [form, setForm] = useState({ kind: "income", category: "Продажа мёда", amount: "", quantity_kg: "", note: "", occurred_at: today });
+  function choosePeriod(preset: "day" | "week" | "month" | "season" | "custom") {
+    setPeriodPreset(preset);
+    const end = new Date(); const start = new Date(end);
+    if (preset === "week") start.setDate(end.getDate() - 6);
+    if (preset === "month") start.setDate(1);
+    if (preset === "season") start.setMonth(end.getMonth() >= 2 ? 2 : 0, 1);
+    const iso = (value: Date) => { const adjusted = new Date(value.getTime() - value.getTimezoneOffset() * 60000); return adjusted.toISOString().slice(0, 10); };
+    if (preset !== "custom") { setFrom(iso(start)); setTo(iso(end)); }
+  }
+  useEffect(() => { void request("/api/apiaries").then(async (r) => { if (!r.ok) throw new Error(); const items = await r.json() as Apiary[]; setApiaries(items); setApiaryId(String(items[0]?.id || "")); }).catch(() => setNotice("Не удалось загрузить пасеки.")); }, [request]);
+  async function load() { if (!apiaryId) return; const params = new URLSearchParams({ apiary_id: apiaryId, from: new Date(`${from}T00:00:00`).toISOString(), to: new Date(`${to}T23:59:59`).toISOString() }); const response = await request(`/api/business/summary?${params}`); if (response.ok) setSummary(await response.json() as Summary); else setNotice("Не удалось загрузить аналитику."); }
+  useEffect(() => { void load(); }, [apiaryId, from, to]);
+  async function saveEntry(event: React.FormEvent) { event.preventDefault(); setSaving(true); setNotice(""); const response = await request("/api/business/entries", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ apiary_id: Number(apiaryId), ...form, amount: Number(form.amount), quantity_kg: form.quantity_kg ? Number(form.quantity_kg) : null, occurred_at: new Date(`${form.occurred_at}T12:00:00`).toISOString() }) }); if (!response.ok) setNotice("Не удалось сохранить запись."); else { setShowForm(false); setForm({ ...form, amount: "", quantity_kg: "", note: "" }); await load(); } setSaving(false); }
+  const cards = useMemo(() => summary ? [{ label: "Выручка", value: summary.income_rub, tone: "positive" }, { label: "Расходы", value: summary.expense_rub, tone: "negative" }, { label: "Зарплаты", value: summary.payroll_rub, tone: "neutral" }, { label: "Чистая прибыль", value: summary.profit_rub, tone: summary.profit_rub >= 0 ? "positive" : "negative" }] : [], [summary]);
+  const trend = useMemo(() => {
+    if (!summary) return [];
+    const groups = new Map<string, { income: number; expense: number }>();
+    for (const entry of summary.entries) {
+      const key = entry.occurred_at.slice(0, 10); const value = groups.get(key) || { income: 0, expense: 0 };
+      if (entry.kind === "income") value.income += entry.amount;
+      if (entry.kind === "expense") value.expense += entry.amount;
+      groups.set(key, value);
+    }
+    return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([day, value]) => ({ day, ...value }));
+  }, [summary]);
+  const chartPath = (key: "income" | "expense") => {
+    const peak = Math.max(1, ...trend.flatMap((item) => [item.income, item.expense]));
+    return trend.map((item, index) => `${index ? "L" : "M"}${20 + index / Math.max(1, trend.length - 1) * 560},${150 - item[key] / peak * 125}`).join(" ");
+  };
+  if (!user) return <div className="workspace"><p className="analytics-message">Войдите, чтобы открыть бизнес-аналитику.</p></div>;
+  const bars = summary ? [{ label: "Выручка", value: summary.income_rub, tone: "income" }, { label: "Расходы", value: summary.expense_rub, tone: "expense" }, { label: "Зарплаты", value: summary.payroll_rub, tone: "payroll" }, { label: "Мёд, кг", value: summary.honey_kg, tone: "honey" }] : [];
+  const barPeak = Math.max(1, ...bars.map((item) => item.value));
+  return <div className="workspace business-workspace"><header className="page-heading"><div><p className="eyebrow">ПАСЕКА / БИЗНЕС</p><h1>Аналитика бизнеса</h1><p>Доходы, расходы и медосбор за выбранный период.</p></div><button className="primary-button" type="button" onClick={() => setShowForm(true)}><Plus size={16} />Добавить запись</button></header>
+    <div className="business-filters"><label>Пасека<select value={apiaryId} onChange={(e) => setApiaryId(e.target.value)}>{apiaries.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.region}</option>)}</select></label><div className="business-period-control" role="group" aria-label="Период аналитики">{([ ["day", "День"], ["week", "Неделя"], ["month", "Месяц"], ["season", "Сезон"], ["custom", "Период"] ] as const).map(([key, label]) => <button key={key} type="button" className={periodPreset === key ? "business-period-active" : ""} aria-pressed={periodPreset === key} onClick={() => choosePeriod(key)}>{label}</button>)}</div><label>С<input type="date" value={from} onChange={(e) => { setFrom(e.target.value); setPeriodPreset("custom"); }} /></label><label>По<input type="date" value={to} onChange={(e) => { setTo(e.target.value); setPeriodPreset("custom"); }} /></label></div>
+    {notice && <p className="notice notice-error" role="alert">{notice}</p>}
+    {summary && <><section className="business-kpis">{cards.map((card) => <article className={`business-kpi business-kpi-${card.tone}`} key={card.label}><span>{card.label}</span><strong>{money(card.value)} ₽</strong><small>{card.label === "Чистая прибыль" ? "выручка − расходы − зарплаты" : "введённые данные"}</small></article>)}</section><section className="business-visuals"><article className="business-breakdown"><div className="section-heading"><div><p className="section-kicker">СРАВНЕНИЕ</p><h2>Главные показатели</h2></div><BarChart3 size={20} aria-hidden="true" /></div><div className="business-bar-list" role="img" aria-label="Сравнение выручки, расходов, зарплат и ручного медосбора">{bars.map((bar) => <div className="business-bar-row" key={bar.label}><div><span>{bar.label}</span><b>{bar.tone === "honey" ? `${bar.value.toFixed(1)} кг` : `${money(bar.value)} ₽`}</b></div><i><em className={`business-bar business-bar-${bar.tone}`} style={{ width: `${Math.max(bar.value ? 5 : 0, bar.value / barPeak * 100)}%` }} /></i></div>)}</div></article><section className="business-trend"><div className="section-heading"><div><p className="section-kicker">ДИНАМИКА</p><h2>Выручка и расходы</h2></div><div className="business-legend"><span><i className="legend-income" />Выручка</span><span><i className="legend-expense" />Расходы</span></div></div>{trend.length ? <><svg className="business-chart" viewBox="0 0 600 180" role="img" aria-label="График выручки и расходов по дням">{[25, 87, 150].map((y) => <line key={y} x1="20" x2="580" y1={y} y2={y} className="chart-gridline" />)}<path d={chartPath("income")} fill="none" stroke="#388a57" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" /><path d={chartPath("expense")} fill="none" stroke="#df5726" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" /></svg><div className="business-chart-axis"><span>{new Date(`${trend[0].day}T12:00:00`).toLocaleDateString("ru-RU")}</span><span>{new Date(`${trend.at(-1)!.day}T12:00:00`).toLocaleDateString("ru-RU")}</span></div></> : <p className="analytics-message">Добавьте выручку и расходы, чтобы увидеть динамику.</p>}</section></section><section className="business-grid"><article className="business-panel"><div className="section-heading"><div><p className="section-kicker">ПРОИЗВОДСТВО</p><h2>Медосбор</h2></div><TrendingUp size={20} aria-hidden="true" /></div><div className="business-honey-values"><div><strong>{summary.honey_kg.toFixed(1)} кг</strong><span>введено вручную</span></div><div><strong>{summary.estimated_honey_kg.toFixed(1)} кг</strong><span>оценка по привесу ульев</span></div></div><div className="business-meter"><span style={{ width: `${Math.min(100, Math.max(4, summary.estimated_honey_kg ? summary.honey_kg / summary.estimated_honey_kg * 100 : 4))}%` }} /></div><p className="business-hint">Расчёт по телеметрии показывает прирост массы, а не подтверждённую продажу мёда.</p></article><article className="business-panel"><div className="section-heading"><div><p className="section-kicker">СТРУКТУРА</p><h2>Записи за период</h2></div><BarChart3 size={20} aria-hidden="true" /></div>{summary.entries.length ? <div className="business-entry-list">{summary.entries.slice(-8).reverse().map((entry) => <div className="business-entry-row" key={entry.id}><span className={`business-entry-dot business-entry-${entry.kind}`} /><div><strong>{entry.category}</strong><span>{new Date(entry.occurred_at).toLocaleDateString("ru-RU")}{entry.quantity_kg ? ` · ${entry.quantity_kg} кг` : ""}</span></div><b>{entry.kind === "expense" ? "−" : entry.kind === "income" ? "+" : ""}{money(entry.amount)} ₽</b></div>)}</div> : <p className="analytics-message">За период пока нет ручных записей.</p>}</article></section></>}
+    {showForm && <div className="dialog-backdrop"><section className="business-dialog" role="dialog" aria-modal="true" aria-labelledby="entry-title"><div className="section-heading"><h2 id="entry-title">Новая запись</h2><button className="icon-button" type="button" onClick={() => setShowForm(false)} aria-label="Закрыть">×</button></div><form className="business-form" onSubmit={saveEntry}><label>Тип<select value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value })}><option value="income">Выручка</option><option value="expense">Расход</option><option value="honey">Мёд</option></select></label><label>Категория<input required value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} /></label><label>Сумма, ₽<input required type="number" min="0" step="0.01" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} /></label><label>Количество, кг<input type="number" min="0" step="0.1" value={form.quantity_kg} onChange={(e) => setForm({ ...form, quantity_kg: e.target.value })} /></label><label>Дата<input required type="date" value={form.occurred_at} onChange={(e) => setForm({ ...form, occurred_at: e.target.value })} /></label><label className="business-form-wide">Комментарий<textarea value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} /></label><button className="primary-button business-form-wide" disabled={saving}>{saving ? "Сохраняем…" : "Сохранить запись"}</button></form></section></div>}
+  </div>;
 }

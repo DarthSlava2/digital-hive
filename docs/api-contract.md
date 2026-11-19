@@ -80,8 +80,19 @@ Email заказов и коды доступа хранятся отдельн�
 |---|---|---|
 | POST | `/api/auth/register` | тело `{"first_name":"...","last_name":"...","email":"...","birth_date":"YYYY-MM-DD","password":"...","privacy_accepted":true}`; проверяет email, возраст от 16 лет, политику и сложность пароля; хранит возраст и scrypt-хеш пароля, дату рождения не сохраняет; отправляет OTP по SMTP |
 | POST | `/api/auth/register/verify` | тело `{"email":"...","code":"000000"}`; после успешного OTP создаёт пользователя и сразу возвращает bearer token и HttpOnly cookies |
-| POST | `/api/auth/login` | тело `{"email":"...","password":"..."}`; проверяет пароль и отправляет одноразовый код по SMTP даже для доверенного устройства; доверенная сессия не обходится |
+| POST | `/api/auth/login` | тело `{"email":"...","password":"..."}`; проверяет пароль и отправляет одноразовый код по SMTP даже для доверенного устройства; для старого аккаунта без `password_hash` принимает новый сложный пароль и сохраняет его только после подтверждения email; доверенная сессия не обходится |
 | POST | `/api/auth/login/verify` | тело `{"email":"...","code":"000000"}`; проверяет OTP, выдаёт сессию и HttpOnly cookies |
+| POST | `/api/auth/worker` | отдельный вход работника по `login` и `password`, без email/OTP; возвращает bearer-сессию |
+| GET/POST | `/api/workers` | список работников владельца / создание учётной записи работника по логину и паролю с привязкой к пасеке |
+| PATCH/DELETE | `/api/workers/{worker_id}` | обновление карточки работника / деактивация его аккаунта; доступно владельцу |
+| POST | `/api/workers/tasks` | назначение работнику задачи, привязанной к улью его пасеки |
+| PATCH | `/api/workers/tasks/{task_id}` | обновление статуса назначенной задачи; рабочий может менять только свою |
+| GET | `/api/worker/dashboard` | данные рабочего кабинета: только назначенная пасека, её ульи/последние показания/тревоги, задачи и начисления |
+| GET/POST | `/api/business/entries` | финансовые и производственные записи владельца с фильтром `apiary_id`, `from`, `to` |
+| GET | `/api/business/summary` | выручка, расходы, начисленные смены, прибыль, ручной медосбор и оценка привеса по телеметрии за период |
+| GET/POST | `/api/work-shifts` | список смен пасеки / начисление выплаты работнику за смену |
+| PATCH | `/api/work-shifts/{shift_id}` | отметить начисленную выплату как выплаченную |
+| GET/POST | `/api/apiary-rentals` | список нескольких договоров аренды пасек / создать запись аренды целой пасеки |
 | POST | `/api/auth/request-code` | прежний парольный вход только по коду отключён, возвращает `410`; используйте `/api/auth/login` |
 | POST | `/api/auth/verify-code` | прежняя проверка кода без пароля отключена, возвращает `410`; используйте `/api/auth/login/verify` или `/api/auth/register/verify` |
 | GET | `/api/users/me` | текущий пользователь, требует сессию в cookie или bearer-токен; заблокированный аккаунт получает 403; device cookie без сессии восстанавливает сессию и возвращает новый `access_token` |
@@ -155,3 +166,20 @@ Trusted device хранит неизменный хеш device token отдел�
 STT использует `faster-whisper`, загружаемый лениво при первом запросе. Установка необязательной тяжёлой зависимости: `python -m pip install faster-whisper`; CPU по умолчанию использует `STT_MODEL=small`, `STT_LANGUAGE=ru`, `STT_DEVICE=cpu`, `STT_COMPUTE_TYPE=int8`. Параметры можно задавать через окружение; допустимые устройства `cpu`/`cuda`, типы вычислений `int8`, `int8_float16`, `float16`, `float32`. Первый запрос загружает модель faster-whisper из источника моделей и требует сетевого доступа; веса не загружаются при импорте API и в тестах.
 
 LLM берёт ключ и endpoint только из `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` и возвращает JSON с `kind` (`inspection|feeding|treatment|auto|note`), `text` (1–4000 символов) и объектом `data`. Записывается только прошедший валидацию объект журнала; других действий по тексту LLM не выполняется.
+### Worker portal and payroll
+
+The standalone worker portal is `apps/worker-web` (default URL `http://localhost:3002`). It is linked to the owner application through the API and uses a separate `digital-hive-worker-token` browser token.
+
+| Method | Route | Contract |
+|---|---|---|
+| POST | `/api/worker-portal/register` | `{full_name, login, password}`; creates a worker account and single-use connection code; response includes `registration_id`, `invite_code`, `full_name`, bearer `access_token`, and session fields. |
+| POST | `/api/auth/worker` | `{login, password}`; worker login without email/OTP; returns a session, `connected`, and an `invite_code` while the account is not connected. |
+| GET | `/api/worker-portal/me` | Current worker registration and connection state; the invite code is returned only while registration is active. |
+| POST | `/api/workers/connect` | Owner-only `{invite_code, apiary_id, position, salary_per_shift}`; consumes the code and associates the account with one apiary. |
+| GET | `/api/worker/dashboard` | Connected worker's tasks, apiary scheme, latest readings, alerts, shifts, and payments. |
+| GET/POST | `/api/work-shifts` | Owner lists shifts by `apiary_id` or starts a shift with `{worker_id, apiary_id, started_at?, amount, note}`. A worker may have only one open shift. |
+| PATCH | `/api/work-shifts/{shift_id}` | Owner closes an open shift with `{status: "closed", amount?}`; a closed shift cannot be closed twice. |
+| GET/POST | `/api/worker-payments` | Owner lists payouts by `apiary_id` or creates `{shift_id, note}` for a closed shift. Only one payout may be created per shift. |
+| PATCH | `/api/worker-payments/{payment_id}` | Owner marks a payout `{status: "paid"}`; the related shift becomes paid. |
+
+Worker registration, shifts, and payouts are stored in SQLite and survive API restarts. The worker portal is a separate Next.js application; set `NEXT_PUBLIC_WORKER_PORTAL_URL` in the owner app when deploying to a different host.
