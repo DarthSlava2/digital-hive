@@ -33,8 +33,10 @@ public final class MainActivity extends Activity {
         webView.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
-                if (siteHost.equalsIgnoreCase(uri.getHost()) && ("http".equals(uri.getScheme()) || "https".equals(uri.getScheme()))) return false;
-                startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                if (siteHost.equalsIgnoreCase(uri.getHost()) && "http".equals(uri.getScheme())) return false;
+                if ("https".equals(uri.getScheme()) || "mailto".equals(uri.getScheme()) || "tel".equals(uri.getScheme())) {
+                    startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                }
                 return true;
             }
         });

@@ -2,7 +2,7 @@
 
 The app wraps the existing owner Next.js site, preserving its site routes and workflows, including file upload and voice-journal microphone permission.
 
-Install JDK 17+, Android SDK platform 35, and Gradle 8.9+. Start the stack with `start-site.bat`, then build on Windows:
+Install Android Studio with Android SDK platform 35 and JDK 17+. Start the stack with `start-site.bat`, then build from Android Studio or with its bundled Gradle 8.9+:
 
 ```powershell
 gradle -p apps/android-owner assembleDebug -POWNER_URL=http://192.168.1.20:3000

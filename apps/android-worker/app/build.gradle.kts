@@ -9,7 +9,7 @@ android {
     defaultConfig {
         applicationId = "ru.digitalhive.worker"
         minSdk = 26
-        targetSdk = 28
+        targetSdk = 35
         versionCode = 1
         versionName = "1.0"
         buildConfigField("String", "START_URL", "\"${workerUrl.get()}\"")

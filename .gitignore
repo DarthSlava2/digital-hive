@@ -14,4 +14,11 @@ apps/web/tsconfig.tsbuildinfo
 apps/worker-web/next-env.d.ts
 apps/worker-web/tsconfig.tsbuildinfo
 apps/worker-web/.next/
+apps/android-owner/.gradle/
+apps/android-owner/local.properties
+apps/android-owner/app/build/
+apps/android-worker/.gradle/
+apps/android-worker/local.properties
+apps/android-worker/app/build/
+apps/api/static/uploads/
 apps/worker-web/node_modules/
