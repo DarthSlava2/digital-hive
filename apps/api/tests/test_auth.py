@@ -43,30 +43,20 @@ def test_otp_limits_and_blocked_user(client, monkeypatch):
     assert not sent
 
 
-def test_registration_verifies_email_and_stores_age_not_birth_date(client, monkeypatch):
+def test_registration_creates_account_and_session_without_email_code(client, monkeypatch):
     client.headers.pop("Authorization", None)
-    sent = []
-    monkeypatch.setattr("app.main.send_verification_code", lambda email, code: sent.append((email, code)))
+    monkeypatch.setattr("app.main.send_verification_code", lambda *_: (_ for _ in ()).throw(AssertionError("auth must not send email")))
     payload = {"first_name": "Анна", "last_name": "Пчёлкина", "email": "  Anna@Example.com ",
                "birth_date": "2000-01-01", "password": "HiveStrong!2026", "privacy_accepted": True}
     requested = client.post("/api/auth/register", json=payload)
-    assert requested.status_code == 202
-    assert "dev_code" not in requested.json()
-    assert sent[0][0] == "anna@example.com"
-    with Session(db.engine) as session:
-        assert session.exec(select(User).where(User.email == "anna@example.com")).first() is None
-        otp = session.exec(select(AuthOtpCode).where(AuthOtpCode.purpose == "registration")).first()
-        assert otp.registration_age >= 16
-        assert otp.registration_password_hash.startswith("scrypt$")
-        assert otp.code_hash != sent[0][1]
-    verified = client.post("/api/auth/register/verify", json={"email": "anna@example.com", "code": sent[0][1]})
-    assert verified.status_code == 200
-    assert verified.cookies.get("dh_session") and verified.cookies.get("dh_device_token")
-    assert verified.json()["user"]["full_name"] == "Анна Пчёлкина"
+    assert requested.status_code == 200
+    assert requested.cookies.get("dh_session") and requested.cookies.get("dh_device_token")
+    assert requested.json()["user"]["email"] == "anna@example.com"
     with Session(db.engine) as session:
         created = session.exec(select(User).where(User.email == "anna@example.com")).first()
         assert created.age >= 16 and created.password_hash.startswith("scrypt$")
         assert not hasattr(created, "birth_date")
+        assert session.exec(select(AuthOtpCode).where(AuthOtpCode.email == "anna@example.com")).first() is None
 
 
 def test_registration_rejects_weak_password_underage_and_unaccepted_policy(client, monkeypatch):
@@ -79,21 +69,19 @@ def test_registration_rejects_weak_password_underage_and_unaccepted_policy(clien
     assert client.post("/api/auth/register", json=base | {"email": "not-an-email"}).status_code == 422
 
 
-def test_password_login_requires_email_code(client, monkeypatch):
+def test_password_login_returns_session_without_email_code(client, monkeypatch):
     client.headers.pop("Authorization", None)
-    sent = []
-    monkeypatch.setattr("app.main.send_verification_code", lambda email, code: sent.append((email, code)))
-    requested = client.post("/api/auth/register", json={"first_name": "Bee", "last_name": "Keeper", "email": "bee@example.com",
-                              "birth_date": "1990-05-10", "password": "HiveStrong!2026", "privacy_accepted": True})
-    assert requested.status_code == 202
-    client.post("/api/auth/register/verify", json={"email": "bee@example.com", "code": sent.pop()[1]})
-    sent.clear()
+    monkeypatch.setattr("app.main.send_verification_code", lambda *_: (_ for _ in ()).throw(AssertionError("auth must not send email")))
+    registered = client.post("/api/auth/register", json={"first_name": "Bee", "last_name": "Keeper", "email": "bee@example.com",
+                               "birth_date": "1990-05-10", "password": "HiveStrong!2026", "privacy_accepted": True})
+    assert registered.status_code == 200
     response = client.post("/api/auth/login", json={"email": "BEE@example.com", "password": "HiveStrong!2026"})
-    assert response.status_code == 202 and "dev_code" not in response.json()
-    assert sent[0][0] == "bee@example.com"
+    assert response.status_code == 200
+    assert response.cookies.get("dh_session") and response.cookies.get("dh_device_token")
+    assert response.json()["user"]["email"] == "bee@example.com"
     assert client.post("/api/auth/login", json={"email": "bee@example.com", "password": "badpassword"}).status_code == 401
-    result = client.post("/api/auth/login/verify", json={"email": "bee@example.com", "code": sent[0][1]})
-    assert result.status_code == 200 and result.json()["user"]["email"] == "bee@example.com"
+    assert client.post("/api/auth/login/verify", json={"email": "bee@example.com", "code": "123456"}).status_code == 410
+    assert client.post("/api/auth/register/verify", json={"email": "bee@example.com", "code": "123456"}).status_code == 410
 
 
 def test_auth_email_sender_uses_smtp_starttls(monkeypatch):
@@ -166,59 +154,19 @@ def test_auth_email_sender_supports_gmail_ssl_port(monkeypatch):
     rental_email.send_verification_code("recipient@example.com", "123456")
 
 
-def test_registration_and_login_send_codes_through_smtp_transport(client, monkeypatch):
+def test_registration_and_login_do_not_use_smtp(client, monkeypatch):
     client.headers.pop("Authorization", None)
-    from app import rental_email
-
-    sent_messages = []
-
-    class FakeSMTP:
-        def __init__(self, *_args, **_kwargs):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            pass
-
-        def starttls(self, **_kwargs):
-            pass
-
-        def login(self, *_args):
-            pass
-
-        def send_message(self, message):
-            sent_messages.append(message)
-
-    monkeypatch.setenv("SMTP_HOST", "smtp.gmail.com")
-    monkeypatch.setenv("SMTP_PORT", "587")
-    monkeypatch.setenv("SMTP_SENDER", "sender@gmail.com")
-    monkeypatch.setenv("SMTP_USER", "sender@gmail.com")
-    monkeypatch.setenv("SMTP_PASSWORD", "app-pass word")
-    monkeypatch.setattr(rental_email.smtplib, "SMTP", FakeSMTP)
+    monkeypatch.setattr("app.main.send_verification_code", lambda *_: (_ for _ in ()).throw(AssertionError("auth must not send email")))
 
     registered = client.post("/api/auth/register", json={
         "first_name": "Mina", "last_name": "Keeper", "email": "mina@example.com",
         "birth_date": "1990-05-10", "password": "HiveStrong!2026", "privacy_accepted": True,
     })
-    assert registered.status_code == 202
-    assert sent_messages[-1]["To"] == "mina@example.com"
-    registration_code = sent_messages[-1].get_content().split(": ", 1)[1].splitlines()[0]
-    assert len(registration_code) == 6 and registration_code.isdigit()
-    assert client.post("/api/auth/register/verify", json={
-        "email": "mina@example.com", "code": registration_code,
-    }).status_code == 200
+    assert registered.status_code == 200
 
     login = client.post("/api/auth/login", json={"email": "mina@example.com", "password": "HiveStrong!2026"})
-    assert login.status_code == 202
-    assert sent_messages[-1]["To"] == "mina@example.com"
-    login_code = sent_messages[-1].get_content().split(": ", 1)[1].splitlines()[0]
-    verified_login = client.post("/api/auth/login/verify", json={
-        "email": "mina@example.com", "code": login_code,
-    })
-    assert verified_login.status_code == 200
-    assert verified_login.json()["user"]["email"] == "mina@example.com"
+    assert login.status_code == 200
+    assert login.json()["user"]["email"] == "mina@example.com"
 
 
 def test_cors_allows_private_lan_frontends_only(client):
@@ -230,66 +178,50 @@ def test_cors_allows_private_lan_frontends_only(client):
     assert "access-control-allow-origin" not in public.headers
 
 
-def test_legacy_account_can_set_password_after_email_verification(client, monkeypatch):
+def test_legacy_account_without_password_is_not_taken_over(client, monkeypatch):
     client.headers.pop("Authorization", None)
-    sent = []
-    monkeypatch.setattr("app.main.send_verification_code", lambda email, code: sent.append((email, code)))
+    monkeypatch.setattr("app.main.send_verification_code", lambda *_: (_ for _ in ()).throw(AssertionError("must not send email")))
     with Session(db.engine) as session:
         legacy = User(email="legacy@example.com", full_name="Legacy Keeper")
         session.add(legacy)
         session.commit()
 
-    requested = client.post("/api/auth/login", json={
+    response = client.post("/api/auth/login", json={
         "email": "legacy@example.com", "password": "HiveStrong!2026",
     })
-    assert requested.status_code == 202
-    verified = client.post("/api/auth/login/verify", json={
-        "email": "legacy@example.com", "code": sent[0][1],
-    })
-    assert verified.status_code == 200
-    access_token = verified.json()["access_token"]
-    profile = client.get("/api/users/me", headers={"Authorization": f"Bearer {access_token}"})
-    assert profile.status_code == 200
-    assert profile.json()["email"] == "legacy@example.com"
+    assert response.status_code == 409
     with Session(db.engine) as session:
-        upgraded = session.exec(select(User).where(User.email == "legacy@example.com")).one()
-        assert upgraded.password_hash.startswith("scrypt$")
+        legacy = session.exec(select(User).where(User.email == "legacy@example.com")).one()
+        assert legacy.password_hash is None
 
 
-def test_legacy_account_password_is_not_saved_before_email_verification(client, monkeypatch):
+def test_legacy_account_password_is_never_saved_without_email_verification(client):
     client.headers.pop("Authorization", None)
-    sent = []
-    monkeypatch.setattr("app.main.send_verification_code", lambda email, code: sent.append(code))
     with Session(db.engine) as session:
         session.add(User(email="pending@example.com", full_name="Pending Keeper"))
         session.commit()
 
-    assert client.post("/api/auth/login", json={
+    response = client.post("/api/auth/login", json={
         "email": "pending@example.com", "password": "HiveStrong!2026",
-    }).status_code == 202
+    })
+    assert response.status_code == 409
+    assert client.post("/api/auth/login/verify", json={
+        "email": "pending@example.com", "code": "000000",
+    }).status_code == 410
     with Session(db.engine) as session:
         user = session.exec(select(User).where(User.email == "pending@example.com")).one()
         assert user.password_hash is None
 
-    verified = client.post("/api/auth/login/verify", json={"email": "pending@example.com", "code": sent[0]})
-    assert verified.status_code == 200
-    assert client.post("/api/auth/login", json={
-        "email": "pending@example.com", "password": "HiveStrong!2026",
-    }).status_code == 202
-
-
-def test_password_login_code_is_mandatory_even_on_trusted_device(client, monkeypatch):
+def test_password_login_works_without_email_code_on_trusted_device(client, monkeypatch):
     client.headers.pop("Authorization", None)
-    sent = []
-    monkeypatch.setattr("app.main.send_verification_code", lambda email, code: sent.append(code))
+    monkeypatch.setattr("app.main.send_verification_code", lambda *_: (_ for _ in ()).throw(AssertionError("must not send email")))
     registered = client.post("/api/auth/register", json={"first_name": "Mina", "last_name": "Bee", "email": "mina@example.com",
                                 "birth_date": "1990-05-10", "password": "HiveStrong!2026", "privacy_accepted": True})
-    assert registered.status_code == 202
-    client.post("/api/auth/register/verify", json={"email": "mina@example.com", "code": sent.pop()})
+    assert registered.status_code == 200
     client.cookies.set("dh_device_token", "a-trusted-device-token")
     request = client.post("/api/auth/login", json={"email": "mina@example.com", "password": "HiveStrong!2026"})
-    assert request.status_code == 202
-    assert len(sent) == 1
+    assert request.status_code == 200
+    assert request.json()["user"]["email"] == "mina@example.com"
 
 
 def test_sqlite_init_migrates_existing_auth_tables(tmp_path, monkeypatch):

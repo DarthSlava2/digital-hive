@@ -643,7 +643,7 @@ def request_auth_otp(data: AuthOtpRequest, request: Request, s: Session = Sessio
 
 
 @app.post("/api/auth/login")
-def password_login(data: PasswordLogin, request: Request, s: Session = SessionDep):
+def password_login(data: PasswordLogin, request: Request, response: Response, s: Session = SessionDep):
     email = _normalize_email(data.email)
     user = s.exec(select(User).where(User.email == email)).first()
     if not user or user.is_blocked:
@@ -651,18 +651,13 @@ def password_login(data: PasswordLogin, request: Request, s: Session = SessionDe
     if user.password_hash:
         if not _password_matches(data.password, user.password_hash):
             raise HTTPException(401, "invalid email or password")
-        _send_auth_code(email, "login", s)
     else:
-        # Upgrade accounts created before password login. The new password is
-        # not saved until the owner proves access to the account email.
-        if _password_is_too_simple(data.password):
-            raise HTTPException(422, "password is too simple")
-        _send_auth_code(email, "login", s, password_hash=_password_hash(data.password))
-    return JSONResponse({"requires_code": True}, status_code=202)
+        raise HTTPException(409, "This legacy account has no password. Contact support to restore access.")
+    return _issue_session(user, request, response, s)
 
 
-@app.post("/api/auth/register", status_code=202)
-def register_account(data: RegistrationRequest, s: Session = SessionDep):
+@app.post("/api/auth/register")
+def register_account(data: RegistrationRequest, request: Request, response: Response, s: Session = SessionDep):
     email = _normalize_email(data.email)
     if data.privacy_accepted is not True:
         raise HTTPException(422, "privacy policy must be accepted")
@@ -676,61 +671,22 @@ def register_account(data: RegistrationRequest, s: Session = SessionDep):
     full_name = f"{data.first_name.strip()} {data.last_name.strip()}".strip()
     if not full_name or len(full_name) < 3:
         raise HTTPException(422, "enter first and last name")
-    _send_auth_code(email, "registration", s, full_name=full_name, age=age, password_hash=_password_hash(data.password),
-                    privacy_accepted_at=datetime.now(timezone.utc))
-    return JSONResponse({"requires_code": True, "email": email}, status_code=202)
-
-
-@app.post("/api/auth/register/verify")
-def verify_registration(data: RegistrationVerify, request: Request, response: Response, s: Session = SessionDep):
-    email = _normalize_email(data.email)
-    now = datetime.now(timezone.utc)
-    otp = s.exec(select(AuthOtpCode).where(AuthOtpCode.email == email, AuthOtpCode.purpose == "registration", AuthOtpCode.used == False).order_by(AuthOtpCode.id.desc())).first()  # noqa: E712
-    if not otp or _utc(otp.expires_at) <= now or otp.attempts >= 5:
-        raise HTTPException(400, "invalid or expired verification code")
-    if not matches(data.code, otp.code_hash):
-        otp.attempts += 1
-        s.add(otp)
-        s.commit()
-        raise HTTPException(400, "invalid or expired verification code")
-    if s.exec(select(User).where(User.email == email)).first():
-        otp.used = True
-        s.add(otp)
-        s.commit()
-        raise HTTPException(409, "an account with this email already exists")
-    user = User(email=email, full_name=otp.registration_full_name or email.split("@", 1)[0], age=otp.registration_age,
-                password_hash=otp.registration_password_hash,
-                privacy_accepted_at=otp.registration_privacy_accepted_at)
-    otp.used = True
+    user = User(email=email, full_name=full_name, age=age, password_hash=_password_hash(data.password),
+                privacy_accepted_at=datetime.now(timezone.utc))
     s.add(user)
-    s.add(otp)
     s.commit()
     s.refresh(user)
     return _issue_session(user, request, response, s)
 
 
+@app.post("/api/auth/register/verify")
+def verify_registration(data: RegistrationVerify, request: Request, response: Response, s: Session = SessionDep):
+    raise HTTPException(410, "Email verification is disabled; register again to create an account.")
+
+
 @app.post("/api/auth/login/verify")
 def verify_login(data: RegistrationVerify, request: Request, response: Response, s: Session = SessionDep):
-    email = _normalize_email(data.email)
-    now = datetime.now(timezone.utc)
-    otp = s.exec(select(AuthOtpCode).where(AuthOtpCode.email == email, AuthOtpCode.purpose == "login", AuthOtpCode.used == False).order_by(AuthOtpCode.id.desc())).first()  # noqa: E712
-    if not otp or _utc(otp.expires_at) <= now or otp.attempts >= 5:
-        raise HTTPException(400, "invalid or expired verification code")
-    if not matches(data.code, otp.code_hash):
-        otp.attempts += 1
-        s.add(otp)
-        s.commit()
-        raise HTTPException(400, "invalid or expired verification code")
-    user = s.exec(select(User).where(User.email == email)).first()
-    if not user or user.is_blocked:
-        raise HTTPException(403, "account is unavailable")
-    if otp.registration_password_hash:
-        user.password_hash = otp.registration_password_hash
-    otp.used = True
-    s.add(user)
-    s.add(otp)
-    s.commit()
-    return _issue_session(user, request, response, s)
+    raise HTTPException(410, "Email verification is disabled; sign in with email and password.")
 
 
 @app.post("/api/auth/moderator")

@@ -72,16 +72,16 @@
 
 Пользовательские операции записи (профиль, загрузка аватара, объявления, фотографии, отзывы, жалобы, пасеки и ульи) требуют активную сессию; заблокированный пользователь получает `403`.
 
-Email-заказы и коды хранятся отдельно от legacy `rental_order`. SMTP отправляет коды входа, регистрации и аренды; `SMTP_HOST`, `SMTP_PORT` (по умолчанию 587), `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_SENDER` (по умолчанию `SMTP_USER`). На порту 587 используется STARTTLS, на 465 — SSL/TLS. Для Gmail нужен пароль приложения; учётные данные проверяются при соединении, при сетевой ошибке незавершённый OTP аннулируется. Код и bearer-токен в базе хранятся только как SHA-256-хеши.
+Email-заказы и коды хранятся отдельно от legacy `rental_order`. SMTP-коды для аренды остаются активны; вход и регистрация по email-коду отключены. `SMTP_HOST`, `SMTP_PORT` (по умолчанию 587), `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_SENDER` (по умолчанию `SMTP_USER`) используются для кодов аренды. На порту 587 используется STARTTLS, на 465 — SSL/TLS. Для Gmail нужен пароль приложения; учётные данные проверяются при соединении, при сетевой ошибке незавершённый OTP аннулируется. Код и bearer-токен в базе хранятся только как SHA-256-хеши.
 
 ### Аккаунты
 
 | Метод | Маршрут | Контракт |
 |---|---|---|
-| POST | `/api/auth/register` | тело `{"first_name":"...","last_name":"...","email":"...","birth_date":"YYYY-MM-DD","password":"...","privacy_accepted":true}`; проверяет email, возраст от 16 лет, политику и сложность пароля; хранит возраст и scrypt-хеш пароля, дату рождения не сохраняет; отправляет OTP по SMTP |
-| POST | `/api/auth/register/verify` | тело `{"email":"...","code":"000000"}`; после успешного OTP создаёт пользователя и сразу возвращает bearer token и HttpOnly cookies |
-| POST | `/api/auth/login` | тело `{"email":"...","password":"..."}`; проверяет пароль и отправляет одноразовый код по SMTP даже для доверенного устройства; для старого аккаунта без `password_hash` принимает новый сложный пароль и сохраняет его только после подтверждения email; доверенная сессия не обходится |
-| POST | `/api/auth/login/verify` | тело `{"email":"...","code":"000000"}`; проверяет OTP, выдаёт сессию и HttpOnly cookies |
+| POST | `/api/auth/register` | тело `{"first_name":"...","last_name":"...","email":"...","birth_date":"YYYY-MM-DD","password":"...","privacy_accepted":true}`; проверяет email, возраст от 16 лет, политику и сложность пароля; хранит возраст и scrypt-хеш пароля, дату рождения не сохраняет; создаёт пользователя и сразу возвращает bearer token и HttpOnly cookies, без email-кода |
+| POST | `/api/auth/register/verify` | прежняя проверка email-кода отключена и возвращает `410`; используйте `/api/auth/register` |
+| POST | `/api/auth/login` | тело `{"email":"...","password":"..."}`; проверяет пароль и сразу выдаёт bearer token и HttpOnly cookies без email-кода; legacy-аккаунт без `password_hash` возвращает `409` и требует восстановления доступа через поддержку |
+| POST | `/api/auth/login/verify` | прежняя проверка email-кода отключена и возвращает `410`; используйте `/api/auth/login` |
 | POST | `/api/auth/worker` | отдельный вход работника по `login` и `password`, без email/OTP; возвращает bearer-сессию |
 | GET | `/api/workers` | список подключённых работников владельца; карточка содержит `full_name`, `position`, `login`, `apiary_id`, `salary_per_shift` и `avatar_url` из профиля аккаунта |
 | PATCH/DELETE | `/api/workers/{worker_id}` | владелец обновляет `full_name`, `login`, `position`, `apiary_id`, `salary_per_shift` либо деактивирует подключённый аккаунт |
@@ -95,7 +95,7 @@ Email-заказы и коды хранятся отдельно от legacy `re
 | PATCH | `/api/work-shifts/{shift_id}` | отметить начисленную выплату как выплаченную |
 | GET/POST | `/api/apiary-rentals` | список нескольких договоров аренды пасек / создать запись аренды целой пасеки |
 | POST | `/api/auth/request-code` | прежний парольный вход только по коду отключён, возвращает `410`; используйте `/api/auth/login` |
-| POST | `/api/auth/verify-code` | прежняя проверка кода без пароля отключена, возвращает `410`; используйте `/api/auth/login/verify` или `/api/auth/register/verify` |
+| POST | `/api/auth/verify-code` | прежняя проверка кода без пароля отключена, возвращает `410`; используйте `/api/auth/login` или `/api/auth/register` |
 | GET | `/api/users/me` | текущий пользователь, требует сессию в cookie или bearer-токен; заблокированный аккаунт получает 403; device cookie без сессии восстанавливает сессию и возвращает новый `access_token` |
 | GET | `/api/users/{id}` | публичная часть профиля: `id`, `full_name`, `bio`, `avatar_url`, `role`, `created_at`; 404 для неизвестного пользователя |
 | PATCH | `/api/users/me` | авторизованное обновление `full_name`/`name`, `phone`, `bio`, `telegram`, `avatar_url` |

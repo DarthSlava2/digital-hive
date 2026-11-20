@@ -27,7 +27,10 @@ function LoginForm() {
     try {
       const response = await request("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: email.trim(), password }) });
       if (!response.ok) { const payload = await response.json().catch(() => null) as { detail?: string } | null; throw new Error(payload?.detail || "Не удалось войти."); }
-      router.push(`/login/verify?email=${encodeURIComponent(email.trim())}&next=${encodeURIComponent(next)}`);
+      const result = await response.json() as { access_token: string; device_token?: string; user: Parameters<typeof login>[1] };
+      if (result.device_token) localStorage.setItem("digital-hive-device-token", result.device_token);
+      await login(result.access_token, result.user);
+      router.replace(next);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Не удалось войти. Проверьте данные."); }
     finally { setBusy(false); }
   }
