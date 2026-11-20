@@ -10,7 +10,7 @@ type Hive = { id: number; number: number };
 type Worker = { id: number; full_name: string; login: string; position: string; apiary_id: number; apiary_name: string; salary_per_shift: number; avatar_url?: string | null };
 type Shift = { id: number; worker_id: number; worked_at: string; ended_at: string | null; amount: number; status: "open" | "closed" | "paid" };
 type Payment = { id: number; worker_id: number; shift_id: number; amount: number; status: "created" | "paid"; note: string };
-type Task = { id: number; worker_id?: number | null; hive_id: number; title: string; description: string; due_at: string; status: string };
+type Task = { id: number; worker_id?: number | null; hive_id: number; title: string; description: string; due_at: string; status: string; photo_report_url?: string | null };
 
 export default function WorkersPage() {
   const { user, request } = useAuth();

@@ -228,6 +228,7 @@ class Task(SQLModel, table=True):
     status: str = "new"
     completed_at: Optional[datetime] = None
     completion_note: str = ""
+    photo_report_url: Optional[str] = None
 
 
 class TaskCreate(SQLModel):

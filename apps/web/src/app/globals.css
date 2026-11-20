@@ -427,6 +427,8 @@ button:disabled { cursor: wait; opacity: .65; }
 .task-copy { display: grid; min-width: 0; flex: 1; gap: 4px; }
 .task-copy strong { overflow-wrap: anywhere; font-size: 11px; font-weight: 600; }
 .task-copy span, .task-completed-label { color: #8a938b; font-size: 10px; }
+.task-report-link { display:inline-flex; width:max-content; max-width:100%; align-items:center; gap:8px; margin-top:5px; color:var(--brand); font-size:12px; text-decoration:underline; }
+.task-report-link img { width:64px; height:48px; flex:0 0 auto; border:1px solid var(--line); border-radius:4px; object-fit:cover; }
 .task-completed-label { color: #557a52; }
 .task-done .task-copy strong { color: #929a93; text-decoration: line-through; }
 .dialog-backdrop { position: fixed; inset: 0; z-index: 5; display: grid; place-items: center; background: rgb(28 35 29 / 35%); padding: 18px; }

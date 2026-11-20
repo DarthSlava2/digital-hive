@@ -22,6 +22,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
+from PIL import Image, UnidentifiedImageError
 from sqlmodel import Session, select
 from dotenv import load_dotenv
 
@@ -2561,6 +2562,47 @@ def update_worker_task(task_id: int, data: WorkerTaskUpdate, user: User = Depend
     task.done = data.status == "done"
     task.completion_note = data.comment.strip()
     task.completed_at = datetime.now(timezone.utc) if task.done else None
+    s.add(task)
+    s.commit()
+    s.refresh(task)
+    return task
+
+
+@app.post("/api/workers/tasks/{task_id}/complete-with-photo")
+async def complete_worker_task_with_photo(task_id: int, file: UploadFile = File(...), user: User = Depends(require_active_user), s: Session = SessionDep):
+    task = s.get(Task, task_id)
+    worker = _worker_account(s, user)
+    if not task:
+        raise HTTPException(404, "task not found")
+    if not worker or task.worker_id != worker.id:
+        raise HTTPException(404, "task not found")
+    if task.photo_report_url:
+        raise HTTPException(409, "task already has a photo report")
+    content = await file.read(8 * 1024 * 1024 + 1)
+    await file.close()
+    if not content or len(content) > 8 * 1024 * 1024:
+        raise HTTPException(413, "image must be between 1 byte and 8 MB")
+    try:
+        with Image.open(BytesIO(content)) as image:
+            if image.format not in {"JPEG", "PNG", "WEBP"}:
+                raise HTTPException(415, "only JPEG, PNG, and WebP images are supported")
+            if image.width * image.height > 20_000_000:
+                raise HTTPException(413, "image dimensions must not exceed 20 megapixels")
+            image.thumbnail((1280, 1280))
+            if image.mode not in {"RGB", "L"}:
+                image = image.convert("RGB")
+            output = BytesIO()
+            image.save(output, format="JPEG", quality=78, optimize=True)
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
+        raise HTTPException(415, "invalid image") from exc
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    name = f"task-report-{uuid4().hex}.jpg"
+    (UPLOAD_DIR / name).write_bytes(output.getvalue())
+    task.photo_report_url = f"/static/uploads/{name}"
+    if not task.done:
+        task.status = "done"
+        task.done = True
+        task.completed_at = datetime.now(timezone.utc)
     s.add(task)
     s.commit()
     s.refresh(task)

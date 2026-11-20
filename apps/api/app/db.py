@@ -77,6 +77,7 @@ def init_db() -> None:
                 "worker_id": 'INTEGER REFERENCES "worker" (id)', "description": "VARCHAR NOT NULL DEFAULT ''",
                 "status": "VARCHAR NOT NULL DEFAULT 'new'", "completed_at": "DATETIME",
                 "completion_note": "VARCHAR NOT NULL DEFAULT ''",
+                "photo_report_url": "VARCHAR",
             }.items():
                 if task_columns and name not in task_columns:
                     connection.exec_driver_sql(f'ALTER TABLE "task" ADD COLUMN "{name}" {declaration}')

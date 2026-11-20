@@ -1,4 +1,7 @@
 from datetime import date, datetime, timedelta, timezone
+from io import BytesIO
+
+from PIL import Image
 
 from sqlmodel import Session, select
 
@@ -7,7 +10,10 @@ from app.models import Apiary, BusinessEntry, Hive, Task, User, Worker, WorkShif
 from conftest import make_reading
 
 
-def test_worker_login_dashboard_and_task_isolation(client, hive, monkeypatch):
+def test_worker_login_dashboard_and_task_isolation(client, hive, monkeypatch, tmp_path):
+    from app import main
+
+    monkeypatch.setattr(main, "UPLOAD_DIR", tmp_path)
     client.headers.pop("Authorization", None)
     monkeypatch.setattr("app.main.send_verification_code", lambda *_: (_ for _ in ()).throw(AssertionError("email must not be used")))
     worker_response = client.post("/api/worker-portal/register", json={
@@ -46,6 +52,33 @@ def test_worker_login_dashboard_and_task_isolation(client, hive, monkeypatch):
     dashboard = client.get("/api/worker/dashboard", headers=headers)
     assert dashboard.status_code == 200
     assert [item["id"] for item in dashboard.json()["tasks"]] == [task_response.json()["id"]]
+    task_id = task_response.json()["id"]
+    assert client.post(f"/api/workers/tasks/{task_id}/complete-with-photo", headers=headers,
+                       files={"file": ("report.jpg", b"not an image", "image/jpeg")}).status_code == 415
+    assert client.post(f"/api/workers/tasks/{task_id}/complete-with-photo", headers=headers,
+                       files={"file": ("report.png", b"x" * (8 * 1024 * 1024 + 1), "image/png")}).status_code == 413
+    image = BytesIO()
+    Image.new("RGB", (1800, 1200), "#ff4f12").save(image, format="PNG")
+    completed = client.post(f"/api/workers/tasks/{task_id}/complete-with-photo", headers=headers,
+                            files={"file": ("report.png", image.getvalue(), "image/png")})
+    assert completed.status_code == 200
+    assert completed.json()["done"] is True
+    assert completed.json()["photo_report_url"].endswith(".jpg")
+    report_path = tmp_path / completed.json()["photo_report_url"].rsplit("/", 1)[-1]
+    with Image.open(report_path) as report:
+        assert report.format == "JPEG"
+        assert report.width <= 1280 and report.height <= 1280
+    assert client.get("/api/tasks", headers=client.auth_headers).json()[0]["photo_report_url"] == completed.json()["photo_report_url"]
+    assert client.post("/api/workers/tasks/9999/complete-with-photo", headers=headers,
+                       files={"file": ("report.png", b"not an image", "image/png")}).status_code == 404
+    assert client.post(f"/api/workers/tasks/{task_response.json()['id']}/complete-with-photo", headers=client.auth_headers,
+                       files={"file": ("report.png", b"not an image", "image/png")}).status_code == 404
+    assert client.post("/api/workers/tasks/9999/complete-with-photo", headers=headers,
+                       files={"file": ("report.gif", b"GIF89a", "image/gif")}).status_code == 404
+    duplicate_image = BytesIO()
+    Image.new("RGB", (8, 8), "#ffffff").save(duplicate_image, format="JPEG")
+    assert client.post(f"/api/workers/tasks/{task_id}/complete-with-photo", headers=headers,
+                       files={"file": ("report.jpg", duplicate_image.getvalue(), "image/jpeg")}).status_code == 409
     assert client.post("/api/work-shifts", headers=headers, json={
         "worker_id": worker["id"], "apiary_id": hive["apiary_id"],
         "worked_at": datetime.now(timezone.utc).isoformat(), "amount": 1000,

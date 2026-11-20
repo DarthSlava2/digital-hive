@@ -9,3 +9,4 @@ reportlab
 pypdf
 pywebpush
 python-dotenv
+Pillow
