@@ -127,7 +127,7 @@ def test_auth_email_sender_uses_smtp_starttls(monkeypatch):
     monkeypatch.setenv("SMTP_PORT", "587")
     monkeypatch.setenv("SMTP_SENDER", "sender@gmail.com")
     monkeypatch.setenv("SMTP_USER", "sender@gmail.com")
-    monkeypatch.setenv("SMTP_PASSWORD", "app-password")
+    monkeypatch.setenv("SMTP_PASSWORD", "app-pass word")
     monkeypatch.setattr("app.rental_email.smtplib.SMTP", FakeSMTP)
 
     rental_email.send_verification_code("recipient@example.com", "654321")
@@ -160,7 +160,7 @@ def test_auth_email_sender_supports_gmail_ssl_port(monkeypatch):
     monkeypatch.setenv("SMTP_PORT", "465")
     monkeypatch.setenv("SMTP_SENDER", "sender@gmail.com")
     monkeypatch.setenv("SMTP_USER", "sender@gmail.com")
-    monkeypatch.setenv("SMTP_PASSWORD", "app-password")
+    monkeypatch.setenv("SMTP_PASSWORD", "app-pass word")
     monkeypatch.setattr("app.rental_email.smtplib.SMTP_SSL", FakeSMTPSSL)
 
     rental_email.send_verification_code("recipient@example.com", "123456")
@@ -195,7 +195,7 @@ def test_registration_and_login_send_codes_through_smtp_transport(client, monkey
     monkeypatch.setenv("SMTP_PORT", "587")
     monkeypatch.setenv("SMTP_SENDER", "sender@gmail.com")
     monkeypatch.setenv("SMTP_USER", "sender@gmail.com")
-    monkeypatch.setenv("SMTP_PASSWORD", "app-password")
+    monkeypatch.setenv("SMTP_PASSWORD", "app-pass word")
     monkeypatch.setattr(rental_email.smtplib, "SMTP", FakeSMTP)
 
     registered = client.post("/api/auth/register", json={
