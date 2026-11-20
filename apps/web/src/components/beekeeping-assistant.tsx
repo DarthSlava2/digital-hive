@@ -2,6 +2,8 @@
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Bot, Send, Trash2, X } from "lucide-react";
+import ReactMarkdown from "react-markdown";
+import rehypeSanitize from "rehype-sanitize";
 import { usePathname } from "next/navigation";
 import { useApiaries } from "@/components/apiary-provider";
 import { useAuth } from "@/components/auth-provider";
@@ -25,7 +27,7 @@ function readMessages(value: unknown): Message[] {
 export function BeekeepingAssistant() {
   const pathname = usePathname();
   const { selectedApiary } = useApiaries();
-  const { request } = useAuth();
+  const { request, user } = useAuth();
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
   const [text, setText] = useState("");
@@ -35,6 +37,13 @@ export function BeekeepingAssistant() {
   const [contextSummary, setContextSummary] = useState<{ hives_count: number; active_alerts: number } | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const visible = dashboardPaths.some((path) => path === "/" ? pathname === path : pathname === path || pathname.startsWith(`${path}/`));
+
+  useEffect(() => {
+    if (user) return;
+    setOpen(false);
+    setMessages([]);
+    setText("");
+  }, [user]);
 
   const loadHistory = useCallback(async (apiaryId: number, signal?: AbortSignal) => {
     setLoading(true);
@@ -111,7 +120,7 @@ export function BeekeepingAssistant() {
     {open && <section className="assistant-panel" aria-label="ИИ-помощник пчеловода">
       <header className="assistant-header"><div className="assistant-title"><span className="assistant-mark"><Bot size={19} /></span><div><strong>Помощник пчеловода</strong><span>{selectedApiary ? `${selectedApiary.name} • ${contextSummary?.hives_count ?? "…"} ульев • ${contextSummary?.active_alerts ?? "…"} тревог` : "Пасека не выбрана"}</span></div></div><div className="assistant-tools"><button type="button" aria-label="Очистить историю" title="Очистить историю" disabled={!messages.length || loading || sending} onClick={() => void clearHistory()}><Trash2 size={17} /></button><button type="button" aria-label="Закрыть помощника" onClick={() => setOpen(false)}><X size={19} /></button></div></header>
       <div className="assistant-messages" ref={listRef} aria-live="polite" aria-busy={loading || sending}>
-        {!selectedApiary ? <p className="assistant-empty">Сначала выберите пасеку.</p> : loading ? <p className="assistant-status">Загружаем историю…</p> : messages.length ? messages.map((message) => <article className={`assistant-message assistant-message-${message.role}`} key={message.id}><span>{message.role === "user" ? "Вы" : "Помощник"}</span><p>{message.content}</p></article>) : <div className="assistant-welcome"><span className="assistant-mark"><Bot size={23} /></span><strong>Чем помочь на пасеке?</strong><p>Задайте вопрос о состоянии пчёл или работе пасеки.</p></div>}
+        {!selectedApiary ? <p className="assistant-empty">Сначала выберите пасеку.</p> : loading ? <p className="assistant-status">Загружаем историю…</p> : messages.length ? messages.map((message) => <article className={`assistant-message assistant-message-${message.role}`} key={message.id}><span>{message.role === "user" ? "Вы" : "Помощник"}</span>{message.role === "assistant" ? <div className="assistant-message-content"><ReactMarkdown rehypePlugins={[rehypeSanitize]}>{message.content}</ReactMarkdown></div> : <p>{message.content}</p>}</article>) : <div className="assistant-welcome"><span className="assistant-mark"><Bot size={23} /></span><strong>Чем помочь на пасеке?</strong><p>Задайте вопрос о состоянии пчёл или работе пасеки.</p></div>}
         {sending && <p className="assistant-status">Помощник готовит ответ…</p>}
       </div>
       {error && <p className="assistant-error" role="alert">{error}</p>}

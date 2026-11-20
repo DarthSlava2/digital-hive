@@ -1002,6 +1002,8 @@ def auth_logout(request: Request, authorization: str | None = Header(None), x_se
         if device:
             device.session_token_hash = ""
             s.add(device)
+            for message in s.exec(select(AiChatMessage).where(AiChatMessage.user_id == device.user_id)).all():
+                s.delete(message)
             s.commit()
     response = JSONResponse({"status": "ok"})
     response.delete_cookie("dh_session")

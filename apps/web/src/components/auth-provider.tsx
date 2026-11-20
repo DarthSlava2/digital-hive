@@ -35,7 +35,10 @@ export function AuthProvider({ children }: Readonly<{ children: React.ReactNode 
     if (stored) headers.set("Authorization", `Bearer ${stored}`);
     const response = await fetch(`${API}/api/users/me`, { headers, credentials: "include", cache: "no-store" });
     if (response.ok) { const profile = await response.json() as UserProfile & { access_token?: string }; if (profile.access_token) { localStorage.setItem(TOKEN_KEY, profile.access_token); setToken(profile.access_token); } setUser({ ...profile, name: profile.full_name || profile.name }); }
-    else if (response.status === 401) { setUser(null); setToken(null); localStorage.removeItem(TOKEN_KEY); }
+    else if (response.status === 401) {
+      await fetch(`${API}/api/auth/logout`, { method: "POST", headers, credentials: "include", cache: "no-store" }).catch(() => undefined);
+      setUser(null); setToken(null); localStorage.removeItem(TOKEN_KEY);
+    }
   }, []);
 
   useEffect(() => { refresh().catch(() => setUser(null)).finally(() => setLoading(false)); }, [refresh]);

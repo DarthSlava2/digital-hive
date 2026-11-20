@@ -45,24 +45,9 @@ export default function PesticideMap({ coordinates, fields, apiaryName }: Props)
       <Circle center={center} radius={3000} pathOptions={{ color: "#c74612", fillColor: "#f0783f", fillOpacity: 0.08, dashArray: "7 7", weight: 2 }}><Tooltip>Зона контроля обработок: 3 км</Tooltip></Circle>
       <Rectangle bounds={apiaryBounds} pathOptions={{ color: "#b93608", fillColor: "#ffad7a", fillOpacity: 0.45, weight: 2 }}><Tooltip permanent direction="top">Поле пасеки · {apiaryName}</Tooltip></Rectangle>
       <Marker position={center} icon={apiaryIcon} title={`Пасека ${apiaryName}`}><Tooltip>Пасека в поле</Tooltip></Marker>
-      {nearbyFields.map((field, index) => {
-        const labelPosition: [number, number] = [
-          field.polygon.reduce((sum, point) => sum + point[0], 0) / field.polygon.length,
-          field.polygon.reduce((sum, point) => sum + point[1], 0) / field.polygon.length,
-        ];
-        const icon = L.divIcon({
-          className: `pesticide-field-leaflet-label${field.is_active ? "" : " pesticide-field-leaflet-label-safe"}`,
-          html: `<span>Участок ${index + 1}</span>`,
-          iconSize: [86, 24],
-          iconAnchor: [43, 12],
-        });
-        return <div key={field.id}>
-          <Polygon positions={field.polygon.map((point) => [point[0], point[1]])} pathOptions={{ color: field.is_active ? "#9f321f" : "#9a6b13", fillColor: field.is_active ? "#df5438" : "#e5b64f", fillOpacity: field.is_active ? 0.5 : 0.42, weight: 3 }}>
-            <Tooltip sticky><strong>{field.is_active ? "Срок ожидания не истёк" : "Срок ожидания завершён"}</strong><br />{field.name}</Tooltip>
-          </Polygon>
-          <Marker position={labelPosition} icon={icon} interactive={false} title={`Участок обработки ${index + 1}`} />
-        </div>;
-      })}
+      {nearbyFields.map((field) => <Polygon key={field.id} positions={field.polygon.map((point) => [point[0], point[1]])} pathOptions={{ color: field.is_active ? "#9f321f" : "#9a6b13", fillColor: field.is_active ? "#df5438" : "#e5b64f", fillOpacity: field.is_active ? 0.5 : 0.42, weight: 3 }}>
+        <Tooltip sticky><strong>{field.is_active ? "Срок ожидания не истёк" : "Срок ожидания завершён"}</strong><br />{field.name}</Tooltip>
+      </Polygon>)}
       <AddFieldMarker active={adding} onAdd={(point) => { setMarkers((existing) => [...existing, point]); setAdding(false); }} />
       {markers.map((point, index) => <Marker key={`${point[0]}-${point[1]}-${index}`} position={point} icon={fieldIcon} title="Новая метка" />)}
     </MapContainer>

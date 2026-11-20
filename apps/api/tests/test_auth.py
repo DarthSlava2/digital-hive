@@ -1,7 +1,7 @@
 from sqlmodel import Session, select
 
 from app import db
-from app.models import AuthOtpCode, RentalListing, TrustedDevice, User
+from app.models import AiChatMessage, AuthOtpCode, RentalListing, TrustedDevice, User
 
 
 def test_otp_login_profile_logout(client, monkeypatch):
@@ -15,6 +15,23 @@ def test_otp_login_profile_logout(client, monkeypatch):
     assert not sent
     with Session(db.engine) as session:
         assert session.exec(select(User).where(User.email == "new@example.com")).first() is None
+
+
+def test_logout_clears_own_ai_chat_but_preserves_other_users(client, hive):
+    with Session(db.engine) as session:
+        session.add_all([
+            AiChatMessage(user_id=client.test_user_id, apiary_id=hive["apiary_id"], role="assistant", content="Private assistant history"),
+            AiChatMessage(user_id=client.test_user_id + 1, apiary_id=hive["apiary_id"], role="assistant", content="Another user's history"),
+        ])
+        session.commit()
+
+    response = client.post("/api/auth/logout", headers=client.auth_headers)
+
+    assert response.status_code == 200
+    with Session(db.engine) as session:
+        messages = session.exec(select(AiChatMessage).order_by(AiChatMessage.user_id)).all()
+        assert len(messages) == 1
+        assert messages[0].user_id == client.test_user_id + 1
 
 
 def test_otp_limits_and_blocked_user(client, monkeypatch):
