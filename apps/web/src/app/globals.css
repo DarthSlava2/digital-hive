@@ -384,6 +384,7 @@ button:disabled { cursor: wait; opacity: .65; }
 .pesticide-map-legend .legend-apiary { border-color:#39734f; background:#78aa68; }
 .pesticide-map-legend .legend-radius { border-color:#c34b2c; border-style:dashed; border-radius:50%; background:#fff5ef; }
 .pesticide-map-legend .legend-risk { border-color:#a92f24; background:#e0523b; }
+.pesticide-map-legend .legend-risk.pesticide-legend-safe { border-color:#9a6b13; background:#e5b64f; }
 .map-empty-hint { position:absolute; left:12px; bottom:12px; z-index:400; border-radius:3px; background:#fff; padding:5px 8px; color:#39443c; font-size:10px; }
 .calendar-toolbar { display: flex; align-items: center; gap: 7px; margin-bottom: 14px; }
 .calendar-toolbar h2 { margin: 0 8px; font-size: 16px; font-weight: 650; text-transform: capitalize; }
@@ -558,7 +559,6 @@ button:disabled { cursor: wait; opacity: .65; }
 .pesticide-alert strong { color: #a43d24; font-size: 12px; }
 .pesticide-map-layout { display: grid; grid-template-columns: minmax(300px, 1.1fr) minmax(280px, .9fr); gap: 16px; }
 .pesticide-map { position: relative; min-height: 390px; overflow: hidden; border: 1px solid #dce4d9; background-color: #f5f8f2; background-image: linear-gradient(#e5ece2 1px, transparent 1px), linear-gradient(90deg, #e5ece2 1px, transparent 1px); background-size: 32px 32px; }
-.pesticide-map svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 .pesticide-radius { fill: #eaf2e7; fill-opacity: .65; stroke: #8aa581; stroke-dasharray: 1.5 1.5; stroke-width: .35; }
 .pesticide-polygon { stroke-width: .45; vector-effect: non-scaling-stroke; }
 .pesticide-critical { fill: #e46e50; fill-opacity: .45; stroke: #aa442d; }
@@ -582,6 +582,9 @@ button:disabled { cursor: wait; opacity: .65; }
 .pesticide-active-note { display: block; margin-top: 11px; color: #b7462a; font-size: 10px; }
 .pesticide-empty { border: 1px dashed #dce2dc; background: #fbfcfa; padding: 22px 16px; color: #79837b; font-size: 11px; line-height: 1.5; }
 .pesticide-map-note { margin: 8px 0 0; color: #89918a; font-size: 10px; }
+.pesticide-field-leaflet-label { border:0; background:transparent; }
+.pesticide-field-leaflet-label span { display:block; border:1px solid #fff; border-radius:4px; background:#9f321f; padding:3px 6px; color:#fff; font:600 11px/1.3 var(--font-geist-sans), "Segoe UI", sans-serif; white-space:nowrap; box-shadow:0 1px 4px rgb(32 29 26 / 35%); }
+.pesticide-field-leaflet-label-safe span { background:#77520d; }
 .weather-current { display: grid; grid-template-columns: minmax(170px, .8fr) minmax(260px, 1.2fr); gap: 20px; border: 1px solid var(--line); border-radius:6px; background: white; padding: 22px 24px 15px; }
 .weather-current-main h2 { margin: 2px 0; color: #cf4214; font-size: 50px; font-weight: 600; line-height: 1.15; }
 .weather-current-main > p:last-child { margin: 2px 0; color: #606b62; font-size: 13px; }
@@ -1133,7 +1136,8 @@ button:disabled { cursor: wait; opacity: .65; }
 .apiary-hive-warn .apiary-hive-roof, .apiary-hive-critical .apiary-hive-roof { border-color: #bd3e0c; background-color: #f0783f !important; }
 .pesticide-radius { fill: #ff9b68; stroke: #c74612; }
 .pesticide-critical, .pesticide-warning, .pesticide-info { fill: #f0783f; stroke: #b93608; }
-.pesticide-map-legend .legend-apiary, .pesticide-map-legend .legend-risk { border-color: #b93608; background: #f0783f; }
+.pesticide-map-legend .legend-apiary, .pesticide-map-legend .legend-risk:not(.pesticide-legend-safe) { border-color: #b93608; background: #f0783f; }
+.pesticide-map-legend .legend-risk.pesticide-legend-safe { border-color: #9a6b13; background: #e5b64f; }
 .pesticide-map-legend .legend-radius { border-color: #c74612; background: #fff0e8; }
 .weather-current-main h2 { color: #c74612; }
 .label-preview, .label-template-1, .label-template-2 { border-color: #c74612; background: #fffaf7; }
