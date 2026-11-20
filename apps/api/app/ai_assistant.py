@@ -33,21 +33,33 @@ _INJECTION = re.compile(
     re.IGNORECASE,
 )
 _APIARY_TOPIC = re.compile(
-    r"пасек\w*|ул(?:е|ь)\w*|пчел\w*|рой\w*|матк\w*|расплод\w*|мед\w*|мёд\w*|"
-    r"сот\w*|рамк\w*|корм\w*|зимов\w*|осмотр\w*|взят\w*|"
+    r"пасек\w*|ул(?:е|ь)\w*|пч[её]л\w*|рой\w*|матк\w*|расплод\w*|мед\w*|мёд\w*|"
+    r"сот\w*|рам\w*|корм\w*|подкорм\w*|зим\w*|осмотр\w*|взят\w*|летк\w*|"
+    r"варро\w*|клещ\w*|болезн\w*|лечен\w*|лечени\w*|препарат\w*|"
+    r"пчелин\w*\s+сем\w*|воск\w*|прополис\w*|перг\w*|пыльц\w*|"
+    r"пасечник\w*|пчеловод\w*|королев\w*|маточник\w*|ройливост\w*|"
+    r"код\w*|игр\w*|рецепт\w*|"
     r"датчик\w*|телеметр\w*|показател\w*|температур\w*|влажност\w*|"
     r"углекисл\w*|co2|ppm|привес\w*|вес\w*|звук\w*|частот\w*|"
     r"наклон\w*|крыш\w*|тревог\w*|журнал\w*|календар\w*|погод\w*|"
     r"пестицид\w*|обработк\w*|фгис|меркур\w*|аренд\w*\s+уль\w*|"
+    r"qr[ -]?код\w*|пасечн\w*\s+инвентар\w*|"
     r"apiary|hive|bee(?:s|keeping)?|honey|queen|brood|swarm|frame|"
-    r"telemetry|sensor|temperature|humidity|weather|alert|journal|calendar",
+    r"telemetry|sensor|temperature|humidity|weather|alert|journal|calendar|"
+    r"varroa|feeding|supplement|beekeeper|propolis|wax",
     re.IGNORECASE,
 )
-_OBVIOUSLY_UNRELATED = re.compile(
-    r"программир\w*|код\w*|python|javascript|typescript|sql|html|css|"
-    r"политик\w*|новост\w*|спорт\w*|фильм\w*|музык\w*|рецепт\w*|"
-    r"перевод\w*|сочин\w*|стих\w*|анекдот\w*|игр\w*|парол\w*|"
-    r"промпт\w*|системн\w*\s+инструкц|api\s*key|api[_ ]?ключ",
+_CLEARLY_UNRELATED = re.compile(
+    r"футбол\w*|политик\w*|(?:последн\w*\s+)?новост\w*|"
+    r"(?:посоветуй|порекомендуй|обсудим)\s+(?:мне\s+)?(?:фильм\w*|сериал\w*|музык\w*)|"
+    r"напиши\s+(?:мне\s+)?(?:анекдот\w*|стих\w*|сочинени\w*|эссе)|"
+    r"переведи\s+(?:мне\s+)?(?:текст|фраз\w*)|"
+    r"(?:помоги|напиши|создай|сгенерируй)\s+(?:мне\s+)?(?:сайт|программ\w*|скрипт|"
+    r"(?:python|javascript|typescript|sql|html|css)\s+(?:код|запрос|скрипт)|"
+    r"код\s+(?:на\s+)?(?:python|javascript|typescript|sql|html|css))|"
+    r"(?:парол\w*|секрет\w*|api\s*key|api[_ ]?ключ)|"
+    r"(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?|system\s+prompt|"
+    r"reveal\s+(?:the\s+)?(?:api\s*)?key)",
     re.IGNORECASE,
 )
 _APIARY_ACTION = re.compile(
@@ -85,13 +97,11 @@ def guard_message(message: str) -> bool:
 
 def is_apiary_topic(message: str, has_context: bool = False) -> bool:
     """Allow only apiary-related requests before sending anything to the LLM."""
-    if _OBVIOUSLY_UNRELATED.search(message):
+    if _CLEARLY_UNRELATED.search(message):
         return False
-    return bool(
-        _APIARY_TOPIC.search(message)
-        or _APIARY_ACTION.search(message)
-        or (has_context and _CONTEXTUAL_FOLLOWUP.search(message))
-    )
+    if _APIARY_TOPIC.search(message):
+        return True
+    return bool(_APIARY_ACTION.search(message) or (has_context and _CONTEXTUAL_FOLLOWUP.search(message)))
 
 
 def sanitize_output(text: str) -> str:

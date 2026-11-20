@@ -110,7 +110,7 @@ def test_auth_email_sender_uses_smtp_starttls(monkeypatch):
         def __exit__(self, *_):
             pass
 
-        def starttls(self):
+        def starttls(self, **_kwargs):
             self.secure = True
 
         def login(self, username, password):
@@ -131,6 +131,94 @@ def test_auth_email_sender_uses_smtp_starttls(monkeypatch):
     monkeypatch.setattr("app.rental_email.smtplib.SMTP", FakeSMTP)
 
     rental_email.send_verification_code("recipient@example.com", "654321")
+
+
+def test_auth_email_sender_supports_gmail_ssl_port(monkeypatch):
+    from email.message import EmailMessage
+    from app import rental_email
+
+    class FakeSMTPSSL:
+        def __init__(self, host, port, timeout, context):
+            assert (host, port, timeout) == ("smtp.gmail.com", 465, 10)
+            assert context.check_hostname
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def login(self, username, password):
+            assert (username, password) == ("sender@gmail.com", "app-password")
+
+        def send_message(self, message):
+            assert isinstance(message, EmailMessage)
+            assert message["To"] == "recipient@example.com"
+            assert "123456" in message.get_content()
+
+    monkeypatch.setenv("SMTP_HOST", "smtp.gmail.com")
+    monkeypatch.setenv("SMTP_PORT", "465")
+    monkeypatch.setenv("SMTP_SENDER", "sender@gmail.com")
+    monkeypatch.setenv("SMTP_USER", "sender@gmail.com")
+    monkeypatch.setenv("SMTP_PASSWORD", "app-password")
+    monkeypatch.setattr("app.rental_email.smtplib.SMTP_SSL", FakeSMTPSSL)
+
+    rental_email.send_verification_code("recipient@example.com", "123456")
+
+
+def test_registration_and_login_send_codes_through_smtp_transport(client, monkeypatch):
+    client.headers.pop("Authorization", None)
+    from app import rental_email
+
+    sent_messages = []
+
+    class FakeSMTP:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            pass
+
+        def starttls(self, **_kwargs):
+            pass
+
+        def login(self, *_args):
+            pass
+
+        def send_message(self, message):
+            sent_messages.append(message)
+
+    monkeypatch.setenv("SMTP_HOST", "smtp.gmail.com")
+    monkeypatch.setenv("SMTP_PORT", "587")
+    monkeypatch.setenv("SMTP_SENDER", "sender@gmail.com")
+    monkeypatch.setenv("SMTP_USER", "sender@gmail.com")
+    monkeypatch.setenv("SMTP_PASSWORD", "app-password")
+    monkeypatch.setattr(rental_email.smtplib, "SMTP", FakeSMTP)
+
+    registered = client.post("/api/auth/register", json={
+        "first_name": "Mina", "last_name": "Keeper", "email": "mina@example.com",
+        "birth_date": "1990-05-10", "password": "HiveStrong!2026", "privacy_accepted": True,
+    })
+    assert registered.status_code == 202
+    assert sent_messages[-1]["To"] == "mina@example.com"
+    registration_code = sent_messages[-1].get_content().split(": ", 1)[1].splitlines()[0]
+    assert len(registration_code) == 6 and registration_code.isdigit()
+    assert client.post("/api/auth/register/verify", json={
+        "email": "mina@example.com", "code": registration_code,
+    }).status_code == 200
+
+    login = client.post("/api/auth/login", json={"email": "mina@example.com", "password": "HiveStrong!2026"})
+    assert login.status_code == 202
+    assert sent_messages[-1]["To"] == "mina@example.com"
+    login_code = sent_messages[-1].get_content().split(": ", 1)[1].splitlines()[0]
+    verified_login = client.post("/api/auth/login/verify", json={
+        "email": "mina@example.com", "code": login_code,
+    })
+    assert verified_login.status_code == 200
+    assert verified_login.json()["user"]["email"] == "mina@example.com"
 
 
 def test_cors_allows_private_lan_frontends_only(client):

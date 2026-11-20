@@ -89,12 +89,58 @@ def test_apiary_chat_allows_sensor_question_and_sends_context(client, hive, monk
     assert "единственная область" in seen["messages"][0]["content"]
 
 
+def test_apiary_chat_sends_natural_beekeeping_questions_to_llm(client, hive, monkeypatch):
+    _configure(monkeypatch)
+    sent_questions = []
+
+    def fake_request(_url, _headers, payload, _timeout):
+        message = payload["messages"][-1]["content"]
+        sent_questions.append(message)
+        return {"choices": [{"message": {"content": "Разберём это по условиям пасеки."}}]}
+
+    monkeypatch.setattr(main, "_request_json", fake_request)
+    questions = (
+        "Как бороться с клещом варроа?",
+        "Сколько рамок оставить на зиму?",
+        "Покажи QR-код улья",
+        "Почему пчёлы играют у летка?",
+    )
+    for question in questions:
+        response = client.post("/api/ai/chat", json={"apiary_id": hive["apiary_id"], "message": question})
+        assert response.status_code == 200
+        assert response.json()["reply"] == "Разберём это по условиям пасеки."
+    assert len(sent_questions) == len(questions)
+
+
 def test_apiary_topic_filter_supports_contextual_followups():
     from app.ai_assistant import is_apiary_topic
 
     assert is_apiary_topic("А что насчёт этого?", has_context=True)
     assert not is_apiary_topic("Расскажи про футбол")
     assert not is_apiary_topic("Как написать SQL-запрос?")
+
+
+def test_apiary_topic_filter_allows_natural_beekeeping_questions():
+    from app.ai_assistant import is_apiary_topic
+
+    for message in (
+        "Что делать, если пчёлы не берут подкормку?",
+        "Как бороться с клещом варроа?",
+        "Сколько рамок оставить на зиму?",
+        "Можно ли использовать препарат для пчёл?",
+        "Как записать осмотр в журнал?",
+        "Покажи QR-код улья",
+        "Почему пчёлы играют у летка?",
+    ):
+        assert is_apiary_topic(message), message
+
+
+def test_apiary_topic_filter_blocks_unrelated_requests_without_overblocking_bees():
+    from app.ai_assistant import is_apiary_topic
+
+    assert not is_apiary_topic("Напиши код на Python для сайта")
+    assert not is_apiary_topic("Расскажи про футбол")
+    assert is_apiary_topic("Пчёлы играют у летка, что проверить?")
 
 
 def test_output_sanitizer_masks_credentials():

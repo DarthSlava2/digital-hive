@@ -3,6 +3,7 @@ import hmac
 import os
 import secrets
 import smtplib
+import ssl
 from email.message import EmailMessage
 
 
@@ -31,9 +32,17 @@ def send_verification_code(address: str, code: str) -> None:
     message.set_content(f"Код подтверждения: {code}\n\nОн действует 10 минут. Если вы не запрашивали этот код, просто проигнорируйте письмо.")
     username = os.getenv("SMTP_USER", "").strip()
     password = os.getenv("SMTP_PASSWORD", "")
-    with smtplib.SMTP(host, port, timeout=10) as smtp:
-        smtp.starttls()
+    context = ssl.create_default_context()
+    if port == 465:
+        smtp_client = smtplib.SMTP_SSL(host, port, timeout=10, context=context)
+    else:
+        smtp_client = smtplib.SMTP(host, port, timeout=10)
+    with smtp_client as smtp:
+        if port != 465:
+            smtp.starttls(context=context)
         if username:
+            if not password:
+                raise RentalEmailConfigurationError("SMTP_PASSWORD is required when SMTP_USER is set")
             smtp.login(username, password)
         smtp.send_message(message)
 
